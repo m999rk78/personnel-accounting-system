@@ -92,6 +92,7 @@ export function useNativeTableSelectAll<T extends HTMLElement = HTMLDivElement>(
     suppressClick.current = false;
     if (!enabled || isTableTextEntryTarget(event.target)) return;
     if (event.key === "Escape" && selection.current?.scope === scope) {
+      if (event.defaultPrevented || event.repeat || event.nativeEvent.isComposing || event.ctrlKey || event.metaKey || event.altKey) return;
       event.preventDefault(); event.stopPropagation(); clear(); return;
     }
     const current = selection.current?.scope === scope ? selection.current : null;

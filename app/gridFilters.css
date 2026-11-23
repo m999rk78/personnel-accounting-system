@@ -2,7 +2,7 @@
 
 .localized-grid { display:flex; flex-direction:column; height:100%; min-height:0; }
 .localized-grid-body { position:relative; flex:1; min-height:0; outline:none; }
-.localized-grid-body .ag-cell.ag-excel-selected { background:#dbeafe!important; }
+.localized-grid-body .ag-cell.ag-excel-selected { background:#dbeafe!important; border-color:transparent!important; border-right-color:#eeeeef!important; }
 .localized-grid-body .ag-cell.ag-excel-top { border-top:1px solid #3b82f6!important; }
 .localized-grid-body .ag-cell.ag-excel-right { border-right:1px solid #3b82f6!important; }
 .localized-grid-body .ag-cell.ag-excel-bottom { border-bottom:1px solid #3b82f6!important; }

@@ -43,9 +43,13 @@ export function useGridFilterEscape<T>({ api, getRoot }: { api: GridApi<T> | nul
     if (!api || api.isDestroyed()) return;
     return registerTableFilterEscape({
       root: () => api.isDestroyed() ? null : root.current(),
-      hasFilters: () => Object.keys(api.getFilterModel()).length > 0,
+      hasFilters: () => Object.keys(api.getFilterModel()).length > 0
+        || api.getColumnState().some(column => column.sort === "asc" || column.sort === "desc"),
       isEditing: () => api.getEditingCells().length > 0,
-      reset: () => api.setFilterModel(null),
+      reset: () => {
+        api.setFilterModel(null);
+        api.applyColumnState({ defaultState: { sort: null, sortIndex: null } });
+      },
     });
   }, [api]);
   useEffect(() => {
@@ -84,8 +88,9 @@ export function useGridFilterEscape<T>({ api, getRoot }: { api: GridApi<T> | nul
     }
     if (!ePopup.matches(filterSelector) || !column || active.current?.popup === ePopup) return;
     resizeCleanup.current?.();
-    resizeCleanup.current = makeFilterPopupResizable(ePopup);
     const columnId = column.getColId();
+    const anchor = trigger ?? columnFilterVisibility(api).getAnchor(columnId) ?? eventSource;
+    resizeCleanup.current = makeFilterPopupResizable(ePopup, anchor);
     active.current = { popup: ePopup, close: () => {
       if (api.isDestroyed()) return;
       const anchor = trigger ?? columnFilterVisibility(api).getAnchor(columnId) ?? eventSource;

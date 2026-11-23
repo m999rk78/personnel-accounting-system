@@ -24,7 +24,7 @@ export function useGridFilterPopup<T extends HTMLElement>(context?: { api: GridA
     const constrain = () => {
       frame = 0;
       if (!popup.isConnected) return;
-      if (constrainResizedFilterPopup(popup)) return;
+      if (constrainResizedFilterPopup(popup, anchor?.isConnected ? anchor : undefined)) return;
       let rect = popup.getBoundingClientRect();
       let top: number, left: number;
       if (anchor?.isConnected) {
@@ -47,10 +47,22 @@ export function useGridFilterPopup<T extends HTMLElement>(context?: { api: GridA
     const schedule = () => { if (!frame) frame = requestAnimationFrame(constrain); };
     const resize = new ResizeObserver(schedule);
     resize.observe(popup);
-    if (anchor) resize.observe(anchor);
-    // AG Grid may reposition after rendering a new condition or value list.
+    // AG changes a header's inline offset even when its own width stays fixed.
     const positioning = new MutationObserver(schedule);
     positioning.observe(popup, { attributes: true, attributeFilter: ["style"] });
+    if (anchor) {
+      resize.observe(anchor);
+      // A fixed-size filter button can move when its column or grid is resized.
+      // Its own ResizeObserver does not report that position-only change.
+      const header = anchor.closest?.("[role='columnheader'], th");
+      const table = anchor.closest?.("[role='grid'], [role='application']");
+      if (header) {
+        resize.observe(header);
+        positioning.observe(header, { attributes: true, attributeFilter: ["style"] });
+      }
+      if (table && table !== header) resize.observe(table);
+    }
+    // AG Grid may reposition after rendering a new condition or value list.
     window.addEventListener("resize", schedule);
     const scroll = (event: Event) => { if (!(event.target instanceof Node) || !popup.contains(event.target)) schedule(); };
     window.addEventListener("scroll", scroll, true);

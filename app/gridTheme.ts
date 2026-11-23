@@ -5,6 +5,7 @@ export const approvedReportRowTone: "warm" | "legacy" = "warm";
 
 export const gridTheme = themeQuartz.withParams({
   accentColor: "#f2aa00",
+  rangeSelectionBorderColor: "#3b82f6",
   backgroundColor: "#ffffff",
   borderColor: "#dedede",
   browserColorScheme: "light",

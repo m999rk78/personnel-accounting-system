@@ -121,7 +121,7 @@ export function useTimesheetFilters<T>({ rows, columns, getRowId, resetKey, impo
     const target = anchor.current;
     const ePopup = popup.current;
     if (!target || !ePopup) return;
-    if (constrainResizedFilterPopup(ePopup)) return;
+    if (constrainResizedFilterPopup(ePopup, target.trigger)) return;
     const rect = target.trigger.getBoundingClientRect();
     const width = Math.max(0, Math.min(presentation === "checklist" ? 334 : presentation === "compact" ? 286 : 400, window.innerWidth - 24));
     if (ePopup.style.position !== "fixed") ePopup.style.position = "fixed";
@@ -168,6 +168,16 @@ export function useTimesheetFilters<T>({ rows, columns, getRowId, resetKey, impo
     if (popup.current) {
       positioning.observe(popup.current, { attributes: true, attributeFilter: ["style"] });
       resize.observe(popup.current);
+    }
+    const trigger = anchor.current?.trigger;
+    if (trigger) {
+      resize.observe(trigger);
+      const header = trigger.closest("th");
+      const table = trigger.closest("[role='application']");
+      const tracks = trigger.closest("table");
+      if (header) resize.observe(header);
+      if (table && table !== header) resize.observe(table);
+      if (tracks) positioning.observe(tracks, { attributes: true, attributeFilter: ["style"] });
     }
     schedule();
     window.addEventListener("scroll", repositionOnScroll, true);

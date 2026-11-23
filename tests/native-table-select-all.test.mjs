@@ -416,6 +416,37 @@ test("Escape, focus leaving and outside pointer clear native select-all; empty t
   assert.deepEqual(env.toasts, []);
 });
 
+test("native selections ignore held, handled, composing and modified Escape until a new plain Escape", () => {
+  for (const mode of ["cell", "row", "column", "all"]) {
+    const env = harness([["A", "B"], ["C", "D"]]);
+    env.options.headers = ["Name", "Hours"];
+    if (mode === "cell") env.render().handlers.onPointerDownCapture(env.event(bodyCell(env, 1, 1), { ctrlKey: false }));
+    else {
+      const fields = mode === "row" ? { key: " ", code: "Space", ctrlKey: false, shiftKey: true }
+        : mode === "column" ? { key: " ", code: "Space" } : {};
+      env.render().handlers.onKeyDownCapture(env.event(env.root, fields));
+    }
+    assert.equal(env.render().selected, true, mode);
+    const before = env.event(); env.render().handlers.onCopyCapture(before);
+    for (const flags of [{ repeat: true }, { repeat: true }, { defaultPrevented: true }, { nativeComposing: true }, { ctrlKey: true }, { metaKey: true }, { altKey: true }]) {
+      const { nativeComposing, ...fields } = flags;
+      const escape = env.event(env.root, { key: "Escape", code: "Escape", ctrlKey: false, ...fields });
+      if (nativeComposing) escape.nativeEvent = { ...escape, isComposing: true };
+      env.render().handlers.onKeyDownCapture(escape);
+      const view = env.render();
+      assert.equal(view.selected, true, `${mode}: ${JSON.stringify(flags)}`);
+      assert.equal(escape.defaultPrevented, Boolean(flags.defaultPrevented));
+      assert.equal(escape.stopped, undefined);
+      const copy = env.event(); view.handlers.onCopyCapture(copy);
+      assert.deepEqual(copy.writes, before.writes, "ignoring Escape retains the exact selected cells and headers");
+    }
+    const escape = env.event(env.root, { key: "Escape", code: "Escape", ctrlKey: false });
+    env.render().handlers.onKeyDownCapture(escape);
+    assert.equal(escape.defaultPrevented, true); assert.equal(escape.stopped, true);
+    assert.equal(env.render().selected, false, mode);
+  }
+});
+
 test("user table projection includes visible identity, email, role and status without decorative or hidden data", () => {
   assert.deepEqual(userRows([{ id: 2, fullName: "Видимый сотрудник", email: "visible@example.invalid", role: "viewer", customRoleName: "Наблюдатель", status: "active", assignedSiteId: 7 }]), [["Видимый сотрудник", "visible@example.invalid", "Наблюдатель", "Активен"]]);
 });

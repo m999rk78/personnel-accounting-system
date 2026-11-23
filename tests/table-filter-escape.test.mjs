@@ -209,6 +209,11 @@ function grid(ui) {
     removeEventListener: (name, callback) => events.removeEventListener(name, callback),
     isDestroyed: () => state.destroyed, getFilterModel: () => state.filters, getEditingCells: () => state.editing,
     setFilterModel: value => { state.calls.push(["setFilterModel", value]); state.filters = value ?? {}; },
+    getColumnState: () => state.sort.map(column => ({ ...column })),
+    applyColumnState: params => {
+      state.calls.push(["applyColumnState", params]);
+      state.sort = state.sort.map(column => ({ ...column, ...params.defaultState, ...params.state?.find(item => item.colId === column.colId) }));
+    },
     doFilterAction: action => state.calls.push(["doFilterAction", action]),
     hideColumnFilter: () => { state.calls.push(["hideColumnFilter"]); if (state.popup) state.popup.connected = false; events.emit("columnMenuVisibleChanged", { visible: false, key: "columnFilter" }, false); },
   };
@@ -326,7 +331,7 @@ test("Escape in a separate condition popup or its resize grip belongs to the chi
   ui.cleanup();
 });
 
-test("real hook closes checklist first, restores focus, then clears all column filters without changing sorts", () => {
+test("real hook closes checklist first, restores focus, then clears filters and sorting together", () => {
   const ui = harness(), root = ui.create(), anchor = ui.create(root, "button"), ag = grid(ui);
   const track = ui.renderHook({ api: ag.api, getRoot: () => root });
   const input = ag.open(track, anchor);
@@ -336,8 +341,8 @@ test("real hook closes checklist first, restores focus, then clears all column f
   assert.equal(Object.keys(ag.state.filters).length, 2);
   ui.fire("keydown", anchor, { repeat: true }); assert.equal(ag.state.calls.length, 1);
   ui.fire("keydown", anchor);
-  assert.deepEqual(ag.state.calls, [["hideColumnFilter"], ["setFilterModel", null]]);
-  assert.deepEqual(ag.state.sort, [{ colId: "hours", sort: "desc" }]);
+  assert.deepEqual(ag.state.calls, [["hideColumnFilter"], ["setFilterModel", null], ["applyColumnState", { defaultState: { sort: null, sortIndex: null } }]]);
+  assert.deepEqual(ag.state.sort, [{ colId: "hours", sort: null, sortIndex: null }]);
   ui.cleanup(); assert.equal(ui.view.count("keydown"), 0); assert.equal(ui.doc.count("keydown"), 0);
 });
 
@@ -351,18 +356,107 @@ test("full filter cancels only its pending values; a nested picker owns the earl
   ui.fire("keydown", input);
   assert.deepEqual(ag.state.calls, [["doFilterAction", { colId: "fullName", action: "cancel" }], ["hideColumnFilter"]]);
   assert.equal(Object.keys(ag.state.filters).length, 2);
-  ui.fire("keydown", anchor); assert.deepEqual(ag.state.calls.at(-1), ["setFilterModel", null]);
+  ui.fire("keydown", anchor);
+  assert.deepEqual(ag.state.calls.slice(-2), [["setFilterModel", null], ["applyColumnState", { defaultState: { sort: null, sortIndex: null } }]]);
+});
+
+test("sort-only tables clear every priority and hidden import sort without changing column layout or manual data order", () => {
+  const ui = harness(), root = ui.create(), ag = grid(ui);
+  ag.state.filters = {};
+  ag.state.sort = [
+    { colId: "workDate", sort: "desc", sortIndex: 0, width: 125, pinned: "left", hide: false },
+    { colId: "hours", sort: "asc", sortIndex: 1, width: 172, pinned: null, hide: false },
+    { colId: "__importOrder", sort: "asc", sortIndex: 2, width: 100, hide: true },
+    { colId: "name", sort: null, width: 350, pinned: "right", hide: false },
+  ];
+  const before = structuredClone(ag.state.sort);
+  const rowOrder = ["last-imported", "manually-first", "other"];
+  ag.api.getDisplayedRowAtIndex = index => rowOrder[index];
+  const dataReads = [];
+  ag.api.setGridOption = (...args) => dataReads.push(args);
+  ui.renderHook({ api: ag.api, getRoot: () => root });
+  let selectionClears = 0;
+  ui.code.useTableEscapeSelection({ hasSelection: () => true, clearSelection: () => selectionClears++ });
+  const escape = ui.fire("keydown", root);
+  assert.equal(escape.defaultPrevented, true);
+  assert.equal(selectionClears, 0, "sorting owns this Escape before the selected range");
+  assert.deepEqual(ag.state.sort, before.map(column => ({ ...column, sort: null, sortIndex: null })));
+  assert.deepEqual(rowOrder, ["last-imported", "manually-first", "other"]);
+  assert.deepEqual(dataReads, [], "the reset changes sort state, not row data or saved import/manual ranks");
+  ui.fire("keydown", root);
+  assert.equal(selectionClears, 1);
+  assert.equal(ag.state.calls.length, 2, "an unsorted table cannot repeatedly consume Escape");
+  ui.cleanup();
+});
+
+test("sort-only tables retain overlay and editor Escape priority", () => {
+  for (const kind of ["popup", "input", "native-editor", "editing-api"]) {
+    const ui = harness(), root = ui.create(), ag = grid(ui);
+    ag.state.filters = {};
+    ui.renderHook({ api: ag.api, getRoot: () => root });
+    let target = root, blocker;
+    if (kind === "popup") blocker = ui.create(undefined, "div", { attrs: { role: "menu" } });
+    if (kind === "input") target = ui.create(root, "input");
+    if (kind === "native-editor") blocker = ui.create(root, "div", { classes: ["ag-cell-inline-editing"] });
+    if (kind === "editing-api") ag.state.editing = [{}];
+    const escape = ui.fire("keydown", target);
+    assert.equal(escape.defaultPrevented, false, kind);
+    assert.deepEqual(ag.state.calls, [], kind);
+    assert.deepEqual(ag.state.sort, [{ colId: "hours", sort: "desc" }]);
+    if (blocker) blocker.connected = false;
+    ag.state.editing = [];
+    ui.fire("keydown", root);
+    assert.deepEqual(ag.state.sort, [{ colId: "hours", sort: null, sortIndex: null }]);
+    ui.cleanup();
+  }
+});
+
+test("holding Escape after sorting clears cannot advance to selection, nor can handled, composing or modified Escape", () => {
+  const ui = harness(), root = ui.create(), ag = grid(ui);
+  ag.state.filters = {};
+  ui.renderHook({ api: ag.api, getRoot: () => root });
+  let selectionClears = 0;
+  ui.code.useTableEscapeSelection({ hasSelection: () => true, clearSelection: () => selectionClears++ });
+  const first = ui.fire("keydown", root);
+  assert.equal(first.defaultPrevented, true);
+  assert.equal(ag.state.calls.length, 2);
+  assert.equal(selectionClears, 0);
+  for (const flags of [{ repeat: true }, { repeat: true }, { defaultPrevented: true }, { isComposing: true }, { ctrlKey: true }, { metaKey: true }, { altKey: true }]) {
+    const ignored = ui.fire("keydown", root, flags);
+    assert.equal(selectionClears, 0, JSON.stringify(flags));
+    assert.equal(ignored.stopped, false);
+    assert.equal(ignored.defaultPrevented, Boolean(flags.defaultPrevented));
+    assert.equal(ag.state.calls.length, 2, "the same physical hold cannot reset the table again");
+  }
+  ui.fire("keydown", root);
+  assert.equal(selectionClears, 1, "a new plain Escape reaches selection after the previous physical key was released");
+  ui.cleanup();
+});
+
+test("filter-only and already clear grids keep the same reset and fallthrough behavior", () => {
+  for (const filters of [true, false]) {
+    const ui = harness(), root = ui.create(), ag = grid(ui);
+    ag.state.sort = [{ colId: "name", sort: null, sortIndex: null, width: 300 }];
+    if (!filters) ag.state.filters = {};
+    ui.renderHook({ api: ag.api, getRoot: () => root });
+    const escape = ui.fire("keydown", root);
+    assert.equal(escape.defaultPrevented, filters);
+    assert.equal(ag.state.calls.length, filters ? 2 : 0);
+    assert.deepEqual(ag.state.filters, {});
+    assert.deepEqual(ag.state.sort, [{ colId: "name", sort: null, sortIndex: null, width: 300 }]);
+    ui.cleanup();
+  }
 });
 
 test("hook uses its latest root and never queries a destroyed or replaced grid", () => {
   const ui = harness(), firstRoot = ui.create(), nextRoot = ui.create(), old = grid(ui), replacement = grid(ui);
   ui.renderHook({ api: old.api, getRoot: () => firstRoot });
   ui.renderHook({ api: old.api, getRoot: () => nextRoot });
-  firstRoot.connected = false; ui.fire("keydown", nextRoot); assert.equal(old.state.calls.length, 1);
+  firstRoot.connected = false; ui.fire("keydown", nextRoot); assert.equal(old.state.calls.length, 2);
   ui.renderHook({ api: replacement.api, getRoot: () => nextRoot });
-  ui.fire("keydown", nextRoot); assert.equal(replacement.state.calls.length, 1); assert.equal(old.state.calls.length, 1);
+  ui.fire("keydown", nextRoot); assert.equal(replacement.state.calls.length, 2); assert.equal(old.state.calls.length, 2);
   replacement.state.destroyed = true;
   replacement.api.getFilterModel = () => { throw new Error("destroyed grid cannot be read"); };
-  ui.fire("keydown", nextRoot); assert.equal(replacement.state.calls.length, 1);
+  ui.fire("keydown", nextRoot); assert.equal(replacement.state.calls.length, 2);
   ui.cleanup(); assert.equal(ui.view.count("keydown"), 0);
 });

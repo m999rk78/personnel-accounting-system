@@ -864,6 +864,13 @@ export function LocalizedGrid<TData extends FilterRow>({ onSpreadsheetPaste: sup
       return type === "numericColumn" || Array.isArray(type) && type.includes("numericColumn");
     }));
   }, [api, spreadsheetClipboardFormat]);
+  const sendSelectionToClipboard = useCallback(({ data }: { data: string }) => {
+    // AG's keyboard handler only knows its focused cell, while the visible
+    // spreadsheet range is managed here. Both copy paths must use that range.
+    const text = selectedText() ?? data;
+    void writeTableClipboardText(text, selectedClipboardHtml(text))
+      .then(() => showCopyToast("Скопировано"), () => showCopyToast("Не удалось скопировать"));
+  }, [selectedText, selectedClipboardHtml, showCopyToast]);
   const copySelection = useCallback((event: React.ClipboardEvent<HTMLDivElement>) => {
     if (isInteractiveTarget(event.nativeEvent)) return;
     const text = selectedText();
@@ -1253,10 +1260,7 @@ export function LocalizedGrid<TData extends FilterRow>({ onSpreadsheetPaste: sup
           items: cells use our scoped clipboard menu, headers keep native actions. */}
       <AgGridReact<TData> {...props} rowSelection={rowSelection} selectionColumnDef={selectionColumnDef} rowData={orderedRowData} columnDefs={orderedColumns} defaultColDef={enhancedDefaultColDef} popupParent={requestedPopupParent ?? popupParent} suppressContextMenu={false} getContextMenuItems={() => []} columnMenu="new" getMainMenuItems={props.getMainMenuItems ?? tableColumnMenuItems} suppressMovableColumns enableFilterHandlers localeText={gridLocaleRu}
       postProcessPopup={params => { trackFilterEscape(params); props.postProcessPopup?.(params); }}
-      sendToClipboard={props.sendToClipboard ?? (({ data }) => {
-        void writeTableClipboardText(data, selectedClipboardHtml(data))
-          .then(() => showCopyToast("Скопировано"), () => showCopyToast("Не удалось скопировать"));
-      })}
+      sendToClipboard={props.sendToClipboard ?? sendSelectionToClipboard}
       onColumnHeaderContextMenu={event => { closeTableContextMenus(); setContextMenu(null); props.onColumnHeaderContextMenu?.(event); }}
       rowDragManaged={false} rowDragMultiRow={selectionDrag || props.rowDragMultiRow} suppressRowDrag={rowMoveDisabled || Boolean(rowOrder?.busy)}
       onRowDragEnter={event => {

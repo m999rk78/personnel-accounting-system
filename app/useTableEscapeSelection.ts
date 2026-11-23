@@ -9,7 +9,8 @@ const overlaySelector = [
 
 /** Editors and open popups own the first Escape; selection owns the next one. */
 export function isTableSelectionEscape(event: globalThis.KeyboardEvent) {
-  if (event.key !== "Escape" || event.defaultPrevented || event.isComposing) return false;
+  if (event.key !== "Escape" || event.defaultPrevented || event.isComposing || event.repeat
+    || event.ctrlKey || event.metaKey || event.altKey) return false;
   const target = event.target;
   if (target instanceof Element) {
     if (target.closest("textarea, select, [contenteditable]:not([contenteditable='false']), [role='textbox'], [role='searchbox'], [role='combobox'], .ag-cell-inline-editing")) return false;

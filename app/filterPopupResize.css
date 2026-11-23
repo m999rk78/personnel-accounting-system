@@ -23,7 +23,7 @@
 }
 .ag-popup-child.filter-popup-manually-sized {
   min-width: min(var(--filter-popup-min-width), calc(100vw - 24px)) !important;
-  min-height: min(var(--filter-popup-min-height), calc(100dvh - 24px));
+  min-height: min(var(--filter-popup-min-height), var(--filter-popup-available-height, calc(100dvh - 24px)));
 }
 
 /* Let the lists use the space chosen by the user. The heading and Apply/Cancel
