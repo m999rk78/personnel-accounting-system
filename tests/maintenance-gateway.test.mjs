@@ -2,10 +2,11 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { createServer, request } from "node:http";
 import { EventEmitter } from "node:events";
-import { mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { createHash } from "node:crypto";
+import { chmod, mkdtemp, mkdir, readFile, readdir, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { createMaintenanceGateway, writeMaintenanceState } from "../scripts/maintenance-gateway.mjs";
+import { createMaintenanceGateway, MAX_UNCERTAINTY_DIAGNOSTICS, maintenanceReconciliationPaths, writeMaintenanceReconciliationReceipt, writeMaintenanceState } from "../scripts/maintenance-gateway.mjs";
 import { controlMaintenance } from "../scripts/maintenance-control.mjs";
 import { startProduction } from "../scripts/start-production.mjs";
 
@@ -123,24 +124,240 @@ for (const method of ["GET", "POST"]) {
   });
 }
 
-test("aborted partial browser uploads keep healthy traffic open but remain unsafe to drain", async t => {
-  const received = deferred();
+test("aborted partial uploads never reach backend and do not permanently block deployment", async t => {
+  let upstreamRequests = 0; const writes = [];
   const f = await fixture(t, (req, res) => {
-    if (req.method === "POST") { req.on("data", () => received.resolve()); req.on("end", () => res.end("saved")); }
-    else res.end('{"status":"ok"}');
+    upstreamRequests++; const chunks = []; req.on("data", chunk => chunks.push(chunk));
+    req.on("end", () => { if (req.method === "POST") writes.push(Buffer.concat(chunks).toString()); res.end('{"status":"ok"}'); });
   });
   const browser = request(`${f.url}/api/data`, { method: "POST", headers: { "Content-Length": "100" } });
   browser.on("error", () => {}); browser.write("partial");
-  await received.promise; browser.destroy();
-  await until(() => f.gateway.snapshot().uncertainRequests === 1);
+  await until(() => f.gateway.snapshot().bufferedBytes === 7);
+  assert.equal(upstreamRequests, 0); browser.destroy();
+  await until(() => f.gateway.snapshot().inFlightRequests === 0);
   const status = f.gateway.snapshot();
   assert.equal(status.phase, "ready"); assert.equal(status.maintenance, false);
-  assert.equal(status.inFlightRequests, 0); assert.equal(status.inFlightWrites, 0); assert.equal(status.uncertainWrites, 1);
-  assert.equal((await fetch(`${f.url}/api/data`)).status, 200);
-  await assert.rejects(f.gateway.waitForDrain(), /Нельзя подтвердить/);
+  assert.equal(status.inFlightWrites, 0); assert.equal(status.uncertainWrites, 0); assert.equal(status.uncertainRequests, 0); assert.equal(status.bufferedBytes, 0);
+  assert.equal(status.reservedBodyBytes, 0);
+  await f.gateway.waitForDrain();
+  await controlMaintenance("on", f.controlOptions);
+  await controlMaintenance("off", f.controlOptions);
+  assert.equal((await fetch(`${f.url}/api/data`, { method: "POST", body: '{"hours":8}' })).status, 200);
+  assert.deepEqual(writes, ['{"hours":8}'], "fresh complete save reaches backend exactly once; abandoned partial body never does");
+});
+
+for (const method of ["POST", "PUT", "PATCH", "DELETE"]) test(`${method} buffering preserves exact binary bytes, content type, and inclusive body limit`, async t => {
+  const received = [];
+  const f = await fixture(t, (req, res) => {
+    const chunks = []; req.on("data", chunk => chunks.push(chunk));
+    req.on("end", () => { received.push({ bytes: Buffer.concat(chunks), type: req.headers["content-type"] }); res.end("saved"); });
+  }, { maxBodyBytes: 8 });
+  const bytes = Buffer.from([0, 1, 128, 255, 13, 10, 65, 0]);
+  const response = await fetch(`${f.url}/api/data`, { method, headers: { "Content-Type": "application/octet-stream" }, body: bytes });
+  assert.equal(response.status, 200); await response.text();
+  assert.deepEqual(received, [{ bytes, type: "application/octet-stream" }]);
+  assert.equal(f.gateway.snapshot().bufferedBytes, 0);
+});
+
+test("declared and actual chunked oversize bodies are rejected without upstream admission", async t => {
+  let hits = 0;
+  const f = await fixture(t, (_req, res) => { hits++; res.end("unexpected"); }, { maxBodyBytes: 8 });
+  assert.equal((await fetch(`${f.url}/api/data`, { method: "POST", body: "123456789" })).status, 413);
+  const response = await new Promise((resolveResponse, reject) => {
+    const browser = request(`${f.url}/api/data`, { method: "POST" }, res => { res.resume(); res.on("end", () => resolveResponse({ status: res.statusCode, connection: res.headers.connection })); });
+    browser.on("error", reject); browser.write("12345"); browser.end("6789");
+  });
+  assert.deepEqual(response, { status: 413, connection: "close" });
+  assert.equal(hits, 0); assert.equal(f.gateway.snapshot().uncertainRequests, 0); assert.equal(f.gateway.snapshot().bufferedBytes, 0);
+});
+
+test("one-byte chunks cross buffer segment boundaries without changing bytes or exceeding the shared allocation budget", async t => {
+  const release = deferred(), admitted = deferred();
+  const bytes = Buffer.from(Array.from({ length: 64 * 1024 + 1 }, (_value, index) => index % 251));
+  const f = await fixture(t, (req, res) => {
+    const hash = createHash("sha256"); let length = 0;
+    req.on("data", chunk => { hash.update(chunk); length += chunk.length; });
+    req.on("end", async () => { admitted.resolve(); await release.promise; res.end(JSON.stringify({ length, digest: hash.digest("hex") })); });
+  }, { maxBodyBytes: bytes.length, maxBufferedBytes: bytes.length });
+  const response = new Promise((resolveResponse, reject) => {
+    const browser = request(`${f.url}/api/data`, { method: "POST", headers: { "Content-Type": "application/octet-stream" } }, res => {
+      let body = ""; res.setEncoding("utf8"); res.on("data", chunk => body += chunk); res.on("end", () => resolveResponse(JSON.parse(body)));
+    });
+    browser.on("error", reject);
+    for (let index = 0; index < bytes.length; index++) browser.write(bytes.subarray(index, index + 1));
+    browser.end();
+  });
+  try {
+    await admitted.promise;
+    assert.equal(f.gateway.snapshot().reservedBodyBytes, bytes.length);
+    assert.equal(f.gateway.snapshot().bufferedBytes, bytes.length);
+  } finally { release.resolve(); }
+  assert.deepEqual(await response, { length: bytes.length, digest: createHash("sha256").update(bytes).digest("hex") });
+  assert.equal(f.gateway.snapshot().reservedBodyBytes, 0);
+});
+
+test("incomplete upload timeout closes the rejected socket and releases capacity without uncertainty", async t => {
+  let hits = 0;
+  const f = await fixture(t, (_req, res) => { hits++; res.end("unexpected"); }, { bodyTimeoutMs: 30 });
+  const response = await new Promise((resolveResponse, reject) => {
+    const browser = request(`${f.url}/api/data`, { method: "POST", headers: { "Content-Length": "100" } }, res => { res.resume(); res.on("end", () => resolveResponse({ status: res.statusCode, connection: res.headers.connection })); });
+    browser.on("error", reject); browser.write("partial");
+  });
+  assert.deepEqual(response, { status: 408, connection: "close" });
+  assert.equal(hits, 0); assert.equal(f.gateway.snapshot().inFlightRequests, 0); assert.equal(f.gateway.snapshot().bufferedBytes, 0); assert.equal(f.gateway.snapshot().uncertainRequests, 0);
+  assert.equal(f.gateway.snapshot().reservedBodyBytes, 0);
+});
+
+for (const method of ["GET", "HEAD", "OPTIONS"]) for (const framing of ["length", "chunked"]) test(`${method} ${framing} body is rejected before upstream work even if the upload never finishes`, async t => {
+  let hits = 0;
+  const f = await fixture(t, (_req, res) => { hits++; res.end("unexpected"); });
+  const response = await new Promise((resolveResponse, reject) => {
+    const browser = request(`${f.url}/api/auth/status`, { method, headers: framing === "length" ? { "Content-Length": "100" } : { "Transfer-Encoding": "chunked" } }, res => { res.resume(); res.on("end", () => resolveResponse({ status: res.statusCode, connection: res.headers.connection })); });
+    browser.on("error", reject); browser.write("unfinished");
+  });
+  assert.deepEqual(response, { status: 400, connection: "close" });
+  assert.equal(hits, 0); assert.equal(f.gateway.snapshot().inFlightRequests, 0); assert.equal(f.gateway.snapshot().uncertainRequests, 0);
+});
+
+for (const constraint of ["bytes", "requests"]) test(`aggregate ${constraint} capacity includes completed uploads while upstream work remains pending`, async t => {
+  const release = deferred(); let hits = 0;
+  const f = await fixture(t, async (req, res) => { hits++; req.resume(); await new Promise(resolveEnd => req.on("end", resolveEnd)); await release.promise; res.end("saved"); }, constraint === "bytes" ? { maxBufferedBytes: 6 } : { maxConcurrentWrites: 1 });
+  const first = fetch(`${f.url}/api/data`, { method: "POST", body: "1234" });
+  try {
+    await until(() => hits === 1);
+    assert.equal(f.gateway.snapshot().bufferedBytes, 4);
+    const second = await fetch(`${f.url}/api/data`, { method: "POST", body: "5678" });
+    assert.equal(second.status, 429); assert.equal(second.headers.get("connection"), "close"); await second.text();
+    assert.equal(hits, 1); assert.equal(f.gateway.snapshot().bufferedBytes, 4);
+  } finally { release.resolve(); await (await first).text(); }
+  assert.equal(f.gateway.snapshot().bufferedBytes, 0); assert.equal(f.gateway.snapshot().uncertainWrites, 0);
+  assert.equal((await fetch(`${f.url}/api/data`, { method: "POST", body: "next" })).status, 200);
+});
+
+async function recoveryFixture(t) {
+  const f = await fixture(t, (req, res) => { if (req.url.startsWith("/api/health")) res.end("ok"); else req.socket.destroy(); });
+  await (await fetch(`${f.url}/api/data`, { method: "POST", body: "{}" })).text();
+  f.gateway.setPhase("ready");
   await assert.rejects(controlMaintenance("on", f.controlOptions), /неизвестным результатом/);
-  await assert.rejects(controlMaintenance("off", f.controlOptions), /неизвестным результатом/);
-  assert.equal(f.gateway.snapshot().maintenance, true);
+  return f;
+}
+
+test("private uncertainty diagnostics are bounded and omit credentials, query strings, and token paths", async t => {
+  const f = await fixture(t, req => req.socket.destroy());
+  for (let index = 0; index < MAX_UNCERTAINTY_DIAGNOSTICS + 3; index++) {
+    f.gateway.setPhase("ready");
+    await (await fetch(`${f.url}/api/auth/invitation/secret-token-${index}?key=secret-query`, { method: "POST", headers: { Authorization: "Bearer secret-header" }, body: "secret-body" })).text();
+  }
+  const status = await controlMaintenance("status", f.controlOptions);
+  assert.equal(status.uncertainRequests, MAX_UNCERTAINTY_DIAGNOSTICS + 3); assert.equal(status.uncertainWrites, status.uncertainRequests);
+  assert.equal(status.uncertaintyDiagnostics.length, MAX_UNCERTAINTY_DIAGNOSTICS); assert.equal(status.uncertaintyDiagnosticsOverflow, 3);
+  assert.equal(new Set(status.uncertaintyDiagnostics.map(item => item.id)).size, MAX_UNCERTAINTY_DIAGNOSTICS);
+  for (const diagnostic of status.uncertaintyDiagnostics) {
+    assert.equal(diagnostic.pathname, "/api/[redacted]"); assert.equal(diagnostic.method, "POST");
+    assert.equal(diagnostic.reason, "upstream-request-error"); assert.ok(Number.isFinite(Date.parse(diagnostic.startedAt))); assert.ok(Number.isFinite(Date.parse(diagnostic.observedAt)));
+  }
+  assert.doesNotMatch(JSON.stringify(status), /secret-/);
+  const publicStatus = await (await fetch(`${f.url}/api/maintenance/status`)).json();
+  assert.deepEqual(Object.keys(publicStatus).sort(), ["maintenance", "phase", "retryAfterSeconds"]);
+  assert.equal((await fetch(`http://127.0.0.1:${f.controlOptions.controlPort}/status`, { method: "POST", body: "{}" })).status, 404);
+});
+
+test("explicit reconciliation durably audits expected operations and keeps maintenance enabled", async t => {
+  const f = await recoveryFixture(t);
+  const before = await controlMaintenance("status", f.controlOptions);
+  const after = await controlMaintenance("reconcile", { ...f.controlOptions, expected: before, reason: "Проверены сохранения и журнал; активных операций нет." });
+  assert.equal(after.maintenance, true); assert.equal(after.revision, before.revision); assert.equal(after.instanceId, before.instanceId);
+  assert.equal(after.uncertainRequests, 0); assert.equal(after.uncertainWrites, 0); assert.equal(after.uncertaintyDiagnostics.length, 0);
+  assert.equal(after.uncertaintySequence, before.uncertaintySequence); assert.equal(after.lastReconciliation.status, "accepted");
+  const paths = maintenanceReconciliationPaths(f.stateFile);
+  await assert.rejects(stat(paths.receipt), { code: "ENOENT" });
+  const [file] = await readdir(paths.auditDirectory);
+  const audit = JSON.parse(await readFile(join(paths.auditDirectory, file), "utf8"));
+  assert.equal(audit.result, "ACKNOWLEDGED"); assert.equal(audit.before.uncertainWrites, 1); assert.match(audit.reason, /Проверены/);
+  assert.equal((await stat(join(paths.auditDirectory, file))).mode & 0o777, 0o600);
+  assert.equal((await stat(paths.auditDirectory)).mode & 0o777, 0o700);
+  assert.equal((await fetch(`${f.url}/api/data`)).status, 503);
+  await controlMaintenance("on", f.controlOptions); await controlMaintenance("off", f.controlOptions);
+  assert.equal(f.gateway.snapshot().maintenance, false);
+});
+
+test("completed health probes do not invalidate operator expectations and HTTP alone cannot reconcile", async t => {
+  const f = await recoveryFixture(t);
+  const before = await controlMaintenance("status", f.controlOptions);
+  await (await fetch(`${f.url}/api/health`)).text();
+  const unchanged = await controlMaintenance("status", f.controlOptions);
+  assert.equal(unchanged.requestSequence, before.requestSequence); assert.equal(unchanged.uncertainRequests, 1);
+  await controlMaintenance("reconcile", { ...f.controlOptions, expected: before, reason: "Проверено оператором." });
+});
+
+for (const key of ["instanceId", "revision", "uncertainRequests", "uncertainWrites", "uncertaintySequence", "requestSequence"]) test(`reconciliation refuses a stale ${key}`, async t => {
+  const f = await recoveryFixture(t);
+  const expected = await controlMaintenance("status", f.controlOptions);
+  if (["instanceId", "revision"].includes(key)) expected[key] = "00000000-0000-0000-0000-000000000000";
+  else expected[key] = key === "uncertainWrites" || key === "uncertainRequests" ? 0 : expected[key] + 1;
+  if (key === "uncertainRequests") expected.uncertainWrites = 0;
+  const receipt = writeMaintenanceReconciliationReceipt(f.stateFile, expected, "Снимок был проверен.");
+  const status = await controlMaintenance("status", f.controlOptions);
+  assert.equal(status.uncertainRequests, 1); assert.equal(status.uncertainWrites, 1); assert.equal(status.maintenance, true);
+  assert.deepEqual([status.lastReconciliation.id, status.lastReconciliation.status, status.lastReconciliation.code], [receipt.id, "rejected", "STATE_CHANGED"]);
+});
+
+test("missing reason, unsafe receipt permissions, symlink, expiry and audit failures never clear ambiguity", async t => {
+  const f = await recoveryFixture(t);
+  const expected = await controlMaintenance("status", f.controlOptions);
+  const paths = maintenanceReconciliationPaths(f.stateFile);
+  await assert.rejects(controlMaintenance("reconcile", { ...f.controlOptions, expected }), /причину/);
+  const receipt = writeMaintenanceReconciliationReceipt(f.stateFile, expected, "Проверено.");
+  await chmod(paths.receipt, 0o644);
+  assert.equal((await controlMaintenance("status", f.controlOptions)).reconciliationReceiptError, "INVALID_RECEIPT_FILE");
+  await rm(paths.receipt);
+  await symlink(f.stateFile, paths.receipt);
+  assert.equal((await controlMaintenance("status", f.controlOptions)).reconciliationReceiptError, "INVALID_RECEIPT_FILE");
+  await rm(paths.receipt);
+  await writeFile(paths.receipt, JSON.stringify({ ...receipt, createdAt: "2000-01-01T00:00:00.000Z", expiresAt: "2000-01-01T00:01:00.000Z" }), { mode: 0o600 });
+  assert.equal((await controlMaintenance("status", f.controlOptions)).reconciliationReceiptError, "RECEIPT_NOT_APPLIED");
+  await rm(paths.receipt);
+  await writeFile(paths.auditDirectory, "not a directory", { mode: 0o600 });
+  await assert.rejects(controlMaintenance("reconcile", { ...f.controlOptions, expected, reason: "Проверено." }), /не применено/);
+  const after = await controlMaintenance("status", f.controlOptions);
+  assert.equal(after.uncertainRequests, 1); assert.equal(after.uncertainWrites, 1); assert.equal(after.maintenance, true);
+});
+
+test("replaying a previously accepted receipt cannot acknowledge later ambiguous work", async t => {
+  const f = await recoveryFixture(t);
+  const expected = await controlMaintenance("status", f.controlOptions);
+  const receipt = writeMaintenanceReconciliationReceipt(f.stateFile, expected, "Проверена первая операция.");
+  assert.throws(() => writeMaintenanceReconciliationReceipt(f.stateFile, expected, "Конкурирующий оператор."), { code: "EEXIST" });
+  assert.equal((await controlMaintenance("status", f.controlOptions)).uncertainRequests, 0);
+  await controlMaintenance("off", f.controlOptions);
+  await (await fetch(`${f.url}/api/data`, { method: "POST", body: "new operation" })).text(); f.gateway.setPhase("ready");
+  await assert.rejects(controlMaintenance("on", f.controlOptions), /неизвестным результатом/);
+  await writeFile(maintenanceReconciliationPaths(f.stateFile).receipt, JSON.stringify(receipt), { mode: 0o600 });
+  const after = await controlMaintenance("status", f.controlOptions);
+  assert.equal(after.uncertainRequests, 1); assert.equal(after.uncertainWrites, 1); assert.equal(after.uncertaintySequence, expected.uncertaintySequence + 1);
+  assert.equal((await readdir(maintenanceReconciliationPaths(f.stateFile).auditDirectory)).length, 1);
+});
+
+for (const stateChange of ["active", "unhealthy", "open"]) test(`reconciliation refuses ${stateChange} application state without clearing historical ambiguity`, async t => {
+  const release = deferred(), admitted = deferred();
+  const f = await fixture(t, async (req, res) => {
+    if (req.url === "/api/fail") { req.socket.destroy(); return; }
+    if (req.url === "/api/pending") { admitted.resolve(); await release.promise; }
+    res.end("ok");
+  });
+  await (await fetch(`${f.url}/api/fail`, { method: "POST", body: "{}" })).text(); f.gateway.setPhase("ready");
+  let pending;
+  try {
+    if (stateChange === "active") { pending = fetch(`${f.url}/api/pending`); await admitted.promise; }
+    writeMaintenanceState(f.stateFile, stateChange !== "open");
+    if (stateChange === "unhealthy") f.gateway.setPhase("unavailable");
+    const expected = await controlMaintenance("status", f.controlOptions);
+    writeMaintenanceReconciliationReceipt(f.stateFile, expected, "Оператор запросил проверку состояния.");
+    const after = await controlMaintenance("status", f.controlOptions);
+    assert.equal(after.uncertainRequests, 1); assert.equal(after.uncertainWrites, 1);
+    assert.equal(after.lastReconciliation.status, "rejected");
+    assert.equal(after.lastReconciliation.code, { active: "REQUESTS_ACTIVE", unhealthy: "BACKEND_NOT_READY", open: "MAINTENANCE_REQUIRED" }[stateChange]);
+  } finally { release.resolve(); if (pending) await (await pending).text(); }
 });
 
 test("drain timeout fails the deployment command while leaving maintenance enabled", async t => {

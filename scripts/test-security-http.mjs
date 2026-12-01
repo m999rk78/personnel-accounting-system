@@ -5,6 +5,8 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { spawn } from 'node:child_process';
 import { createServer } from 'node:net';
+import { request as rawRequest } from 'node:http';
+import { createMaintenanceGateway } from './maintenance-gateway.mjs';
 const root=fileURLToPath(new URL('..',import.meta.url));
 const require=createRequire(root+'/package.json');
 const pg=require('pg');
@@ -17,7 +19,7 @@ const name='personnel_audit_http_'+randomUUID().replaceAll('-','');
 assert.match(name,/^personnel_audit_http_[0-9a-f]{32}$/);
 const url=new URL(original);url.pathname='/'+name;
 const control=new pg.Pool({connectionString:original.href,ssl:false,max:1,connectionTimeoutMillis:5000});
-let created=false,pool,child,serverExited,runtimeDirectory;
+let created=false,pool,child,serverExited,runtimeDirectory,gateway;
 const results=[];
 const check=(label,data)=>{results.push({check:label,...data});console.log(JSON.stringify(results.at(-1)));};
 const sleep=ms=>new Promise(resolve=>setTimeout(resolve,ms));
@@ -52,8 +54,11 @@ try {
   await new Promise((resolve,reject)=>{reserve.once('error',reject);reserve.listen(0,'127.0.0.1',resolve);});
   const port=reserve.address().port;assert.notEqual(port,3000);
   await new Promise(resolve=>reserve.close(resolve));
-  const origin='http://127.0.0.1:'+port;
+  const backendOrigin='http://127.0.0.1:'+port;
   runtimeDirectory=await mkdtemp('/private/tmp/personnel-http-runtime-');
+  gateway=createMaintenanceGateway({upstream:backendOrigin,stateFile:runtimeDirectory+'/maintenance.json',html:'Maintenance',initialPhase:'starting'});
+  const gatewayPorts=await gateway.listen({host:'127.0.0.1',port:0,controlPort:0});
+  const origin='http://127.0.0.1:'+gatewayPorts.address.port;
   const env={PATH:process.env.PATH,TMPDIR:process.env.TMPDIR??'/private/tmp',NODE_ENV:'production',DATABASE_URL:url.href,DATABASE_SSL:'disable',DATABASE_POOL_SIZE:'3',DATABASE_RUNTIME_BOOTSTRAP:'false',BITRIX24_SYNC_ENABLED:'false',MAIL_PROVIDER:'',HOST:'127.0.0.1',PORT:String(port),APP_ORIGIN:origin,PUBLIC_APP_ORIGIN:origin};
   assert.ok(!Object.keys(env).some(k=>/SMTP|WEBHOOK|RESEND|POSTBOX/.test(k)));
   child=spawn(process.execPath,[root+'/dist/standalone/server.js'],{cwd:runtimeDirectory,env,stdio:'ignore'});
@@ -61,11 +66,12 @@ try {
   const started=Date.now();let health;
   while(Date.now()-started<30000){
     if(child.exitCode!==null) throw Error('Isolated server exited before readiness');
-    try {health=await fetch(origin+'/api/health',{signal:AbortSignal.timeout(1200)});if(health.status===200){await health.arrayBuffer();break;}await health.arrayBuffer();}catch{ /* Readiness is retried until the startup deadline. */ }
+    try {health=await fetch(backendOrigin+'/api/health',{signal:AbortSignal.timeout(1200)});if(health.status===200){await health.arrayBuffer();break;}await health.arrayBuffer();}catch{ /* Readiness is retried until the startup deadline. */ }
     await sleep(200);
   }
   assert.equal(health?.status,200,'Isolated standalone server did not become healthy');
-  check('isolated production standalone ready',{status:200,migrations:(await pool.query('SELECT count(*)::int AS n FROM drizzle.__drizzle_migrations')).rows[0].n,projects:2,users:2,externalIntegrationsConfigured:false});
+  gateway.setPhase('ready');
+  check('isolated production gateway and standalone ready',{status:200,migrations:(await pool.query('SELECT count(*)::int AS n FROM drizzle.__drizzle_migrations')).rows[0].n,projects:2,users:2,externalIntegrationsConfigured:false});
   const request=async(path,{cookie,body,method='GET',extraHeaders={}}={})=>{
     const headers={Origin:origin};if(cookie)headers.Cookie=cookie;if(body!==undefined)headers['Content-Type']='application/json';
     Object.assign(headers,extraHeaders); for(const key of Object.keys(headers)) if(headers[key]===null) delete headers[key];
@@ -91,6 +97,19 @@ try {
   const writePersonnel=(i,cookie)=>request('/api/timesheet',{method:'POST',cookie,body:{siteId:siteIds[i],employeeId:employees[i],workDate:'2026-11-18',value:'9',expectedRevision:null}});
   const writeEquipment=(i,cookie)=>request('/api/equipment',{method:'POST',cookie,body:{action:'save-timesheet-mark',siteId:siteIds[i],equipmentId:equipment[i],workDate:'2026-11-18',productiveHours:9,downtimeHours:0,expectedRevision:null}});
   for(const [label,write] of [['personnel',writePersonnel],['equipment',writeEquipment]]){const ok=await write(0,engineer);assert.equal(ok.status,200,JSON.stringify(ok.body));const denied=await write(1,engineer);assert.equal(denied.status,403);check('engineer write '+label,{projectA:ok.status,projectB:denied.status});}
+  const interruptedBody=JSON.stringify({siteId:siteIds[0],employeeId:employees[0],workDate:'2026-11-19',value:'10',expectedRevision:null});
+  const admitted=new Promise(resolve=>gateway.server.once('request',resolve));
+  const interrupted=rawRequest(origin+'/api/timesheet',{method:'POST',headers:{Origin:origin,Cookie:engineer,'Content-Type':'application/json','Content-Length':Buffer.byteLength(interruptedBody)}});
+  interrupted.on('error',()=>{});
+  interrupted.write(interruptedBody.slice(0,-1));
+  await admitted;
+  interrupted.destroy();
+  const drainStarted=Date.now();
+  while(gateway.snapshot().inFlightRequests&&Date.now()-drainStarted<3000)await sleep(10);
+  assert.equal(gateway.snapshot().inFlightRequests,0);
+  assert.equal(gateway.snapshot().uncertainWrites,0);
+  assert.equal((await pool.query("SELECT count(*)::int AS n FROM timesheet_marks WHERE work_date='2026-11-19'")).rows[0].n,0);
+  check('interrupted timesheet upload neither writes data nor blocks later deploy',{storedMarks:0,uncertainWrites:0,activeRequests:0});
   for (const extraHeaders of [{Origin:'https://foreign.invalid'}, {Origin:null,'Sec-Fetch-Site':'cross-site'}, {Origin:null,'Sec-Fetch-Site':'same-site'}]) {
     const denied=await request('/api/timesheet',{method:'POST',cookie:engineer,extraHeaders,body:{siteId:siteIds[0],employeeId:employees[0],workDate:'2026-11-18',value:'22'}});
     assert.equal(denied.status,403);assert.equal(denied.body.code,'INVALID_ORIGIN');
@@ -124,6 +143,7 @@ try {
   }
   console.log(JSON.stringify({result:'PASS',checks:results.length,realHTTP:true,realSessions:true,mockAuth:false,mockDatabase:false}));
 }finally{
+  if(gateway){gateway.destroyConnections();await gateway.close();}
   if(child&&child.exitCode===null){child.kill('SIGTERM');let exited=await Promise.race([serverExited,sleep(5000).then(()=>null)]);if(!exited){child.kill('SIGKILL');await serverExited;}}
   if(child) console.log('Cleanup: own standalone HTTP server stopped.');
   if(pool)await pool.end();
