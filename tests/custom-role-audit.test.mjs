@@ -22,6 +22,9 @@ test("role creation audit records its identity and the actor's named role, with 
     compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext },
   }).outputText;
   source = source.replace('"../db/client"', JSON.stringify(boundaryUrl)).replace('"./auth"', JSON.stringify(boundaryUrl));
+  for (const helper of ["apiErrors", "requestBody"]) {
+    source = source.replaceAll(JSON.stringify(`./${helper}.ts`), JSON.stringify(new URL(`../app/${helper}.ts`, import.meta.url).href));
+  }
   const boundary = await import(boundaryUrl), audit = await import(url(source));
   const request = () => new Request("http://localhost/api/roles", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name: "Контроль техники", permissions: {} }) });
   for (const actor of [{ id: 5, fullName: "Тест", role: "engineer", customRoleName: "ПТО" }, { id: 6, fullName: "Тест", role: "engineer" }]) {

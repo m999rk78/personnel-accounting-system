@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
 import ts from "typescript";
+import { unexpectedErrorResponse } from "../app/apiErrors.ts";
 import * as permissions from "../app/permissionModel.ts";
 import * as roles from "../app/roles.ts";
 import { workspaceTableAccess, workspaceViewAllowed } from "../app/workspaceAccess.ts";
@@ -22,10 +23,10 @@ async function functions(path, names, env) {
 function database() {
   const reads = [], writes = [];
   const prepare = sql => {
-    const statement = { bind() { return statement; }, async all() { reads.push(sql); return { results: [{ id: 900, workDate: "2026-11-09", hours: 8, submitted: true, name: "Учебный проект" }] }; }, async first() { return (await statement.all()).results[0]; }, async run() { writes.push(sql); throw new Error("Unexpected write"); } };
+    const statement = { bind() { return statement; }, async all() { reads.push(sql); return { results: [{ id: 900, workDate: "2026-11-09", hours: 8, submitted: true, name: "Учебный проект" }] }; }, async first() { return (await statement.all()).results[0]; }, async run() { if (sql === "SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY") return { results: [] }; writes.push(sql); throw new Error("Unexpected write"); } };
     return statement;
   };
-  return { reads, writes, prepare, async readBatch(statements) { return Promise.all(statements.map(statement => statement.all())); } };
+  return { reads, writes, prepare, async transaction(callback) { return callback(this); }, async readBatch(statements) { return Promise.all(statements.map(statement => statement.all())); } };
 }
 
 test("draft editing rights cannot authorize approved placement CRUD through the legacy API", () => {
@@ -105,8 +106,8 @@ test("legacy personnel report reads, progress and exports bind only the current 
 
 test("equipment daily reads hide approved rows while the separately authorized month still aggregates them", async () => {
   const user = actor(), db = database(); disableStatus(user, "equipment_report", "approved"); disableStatus(user, "equipment_report", "submitted");
-  const { handleGET } = await functions("../app/api/equipment/route.ts", ["handleGET", "positiveInteger", "validDate", "validMonth", "nextMonthStart", "errorResponse", "equipmentAccessPayload"], {
-    ...roles, ...permissions, getAuthUser: async () => user, getDatabase: () => db, ensureEquipmentSchema: async () => {}, resolveSite: async () => ({ siteId: 7, site: { name: "Учебный проект" } }),
+  const { handleGET } = await functions("../app/api/equipment/route.ts", ["handleGET", "readEquipmentTimesheetMonth", "positiveInteger", "validDate", "validMonth", "nextMonthStart", "errorResponse", "equipmentAccessPayload"], {
+    ...roles, ...permissions, unexpectedErrorResponse, getAuthUser: async () => user, getDatabase: () => db, ensureEquipmentSchema: async () => {}, resolveSite: async () => ({ siteId: 7, site: { name: "Учебный проект" } }),
     equipmentForemanProgressStatement: () => db.prepare("progress"), equipmentTimesheetUnitsStatement: () => db.prepare("month units"),
   });
   const query = "siteId=7&date=2026-11-09&month=2026-11&scope=project";
@@ -140,13 +141,14 @@ test("legacy equipment daily reads and exports are own-only for foremen without 
         if (sql.includes("SELECT status = 'submitted' AS submitted")) return { results: [{ submitted: false }] };
         if (sql.includes("SELECT TRUE AS submitted")) return { results: [{ submitted: true }] };
         return { results: [] };
-      } };
+      }, async run() { assert.equal(sql, "SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY"); return { results: [] }; } };
       return statement;
     },
+    async transaction(callback) { return callback(this); },
     async readBatch(statements) { return Promise.all(statements.map(statement => statement.all())); },
   };
-  const { handleGET } = await functions("../app/api/equipment/route.ts", ["handleGET", "positiveInteger", "validDate", "validMonth", "nextMonthStart", "errorResponse", "equipmentAccessPayload", "equipmentForemanProgressStatement"], {
-    ...roles, ...permissions, getAuthUser: async () => user, getDatabase: () => db, ensureEquipmentSchema: async () => {}, resolveSite: async () => ({ siteId: 7, site: { name: "Учебный проект" } }),
+  const { handleGET } = await functions("../app/api/equipment/route.ts", ["handleGET", "readEquipmentTimesheetMonth", "positiveInteger", "validDate", "validMonth", "nextMonthStart", "errorResponse", "equipmentAccessPayload", "equipmentForemanProgressStatement"], {
+    ...roles, ...permissions, unexpectedErrorResponse, getAuthUser: async () => user, getDatabase: () => db, ensureEquipmentSchema: async () => {}, resolveSite: async () => ({ siteId: 7, site: { name: "Учебный проект" } }),
     equipmentTimesheetUnitsStatement: () => db.prepare("month units"),
   });
   const base = "http://localhost/api/equipment?siteId=7&date=2026-11-09&month=2026-11";

@@ -1,3 +1,4 @@
+import { PublicRequestError } from "../../requestErrors.ts";
 import { type AuthUser } from "../../auth";
 import { hasRestrictedProjectAccess, type UserRole, canAccessProject } from "../../roles";
 import { loadUserProjectAccess } from "../../projectAccessServer";
@@ -169,9 +170,9 @@ export async function validatePayload(db: DatabaseExecutor, payload: EntryPayloa
   const hours = asPositiveInteger(payload.hours);
 
   if (!siteId || !employeeId || !shiftId || !zoneId || !mainWorkTypeId || !subworkTypeId || !masterId || !hours || !validDate(payload.workDate)) {
-    throw new Error("Заполните все обязательные поля строки.");
+    throw new PublicRequestError("Заполните все обязательные поля строки.");
   }
-  if (hours < 1 || hours > 10) throw new Error("Количество часов должно быть от 1 до 10.");
+  if (hours < 1 || hours > 10) throw new PublicRequestError("Количество часов должно быть от 1 до 10.");
 
   await db.prepare("SELECT e.id FROM employees e WHERE e.id = ANY(?) ORDER BY e.id FOR SHARE OF e").bind([employeeId]).all();
 
@@ -198,8 +199,8 @@ export async function validatePayload(db: DatabaseExecutor, payload: EntryPayloa
       .bind(siteId, employeeId, siteId).first<{ position: string; fullName: string; employmentType: string; department: string; availabilityStatus: string | null; bitrixCheckStatus: string | null }>();
   const restriction = !keepHistoricalEmployee ? personnelReportEmployeeRestriction(employee) : null;
   if (restriction) throw new PlacementRequestError(restriction.message, 400, restriction.code, { employeeId, employeeName: employee?.fullName });
-  if (!employee?.position) throw new Error("Сотрудник отсутствует в справочнике или у него не заполнена должность.");
-  if (!isOprEmploymentType(employee.employmentType)) throw new Error("В отчёт рабочих можно добавлять только сотрудников с типом ОПР.");
+  if (!employee?.position) throw new PublicRequestError("Сотрудник отсутствует в справочнике или у него не заполнена должность.");
+  if (!isOprEmploymentType(employee.employmentType)) throw new PublicRequestError("В отчёт рабочих можно добавлять только сотрудников с типом ОПР.");
 
   const refs = await db.batch([
     db.prepare("SELECT id FROM shifts WHERE id = ? AND site_id = ? AND active = 1").bind(shiftId, siteId),
@@ -210,7 +211,7 @@ export async function validatePayload(db: DatabaseExecutor, payload: EntryPayloa
       ? db.prepare("SELECT id FROM masters WHERE id = ? AND site_id = ?").bind(masterId, siteId)
       : db.prepare(`SELECT id FROM masters WHERE id = ? AND site_id = ? AND ${currentMasterDirectoryFilter("masters")}`).bind(masterId, siteId),
   ]);
-  if (refs.some((result) => result.results.length === 0)) throw new Error("Одно из значений не относится к выбранному объекту.");
+  if (refs.some((result) => result.results.length === 0)) throw new PublicRequestError("Одно из значений не относится к выбранному объекту.");
 
   const excluded = excludedId ? "AND id <> ?" : "";
   const statement = db.prepare(`SELECT COALESCE(SUM(hours), 0) AS used FROM placement_entries WHERE employee_id = ? AND work_date = ? AND deleted_at IS NULL AND UPPER(TRIM(employment_type_snapshot)) = 'ОПР' ${excluded}`);
@@ -236,14 +237,14 @@ export async function validatePayload(db: DatabaseExecutor, payload: EntryPayloa
 }
 
 export async function validateBulkPayloads(db: DatabaseExecutor, payloads: EntryPayload[], existingRows: ExistingPlacementEntry[] = []) {
-  if (payloads.length === 0) throw new Error("Добавьте хотя бы одного сотрудника.");
-  if (payloads.length > 1000) throw new Error("За один раз можно сохранить не более 1000 строк.");
+  if (payloads.length === 0) throw new PublicRequestError("Добавьте хотя бы одного сотрудника.");
+  if (payloads.length > 1000) throw new PublicRequestError("За один раз можно сохранить не более 1000 строк.");
 
   const siteId = asPositiveInteger(payloads[0].siteId);
   const workDate = payloads[0].workDate;
-  if (!siteId || !validDate(workDate)) throw new Error("Не указан объект или рабочий день.");
+  if (!siteId || !validDate(workDate)) throw new PublicRequestError("Не указан объект или рабочий день.");
   if (payloads.some((payload) => asPositiveInteger(payload.siteId) !== siteId || payload.workDate !== workDate)) {
-    throw new Error("Все строки группы должны относиться к одному объекту и дню.");
+    throw new PublicRequestError("Все строки группы должны относиться к одному объекту и дню.");
   }
 
   const employeeIds = [...new Set(payloads.map(payload => asPositiveInteger(payload.employeeId)).filter((id): id is number => Boolean(id)))];
@@ -302,15 +303,15 @@ export async function validateBulkPayloads(db: DatabaseExecutor, payloads: Entry
     const keepHistoricalMaster = existing?.masterId === masterId && existing.siteId === siteId;
 
     if (!employeeId || !shiftId || !zoneId || !mainWorkTypeId || !subworkTypeId || !masterId || !hours) {
-      throw new Error(`Строка ${index + 1}: заполните все обязательные поля.`);
+      throw new PublicRequestError(`Строка ${index + 1}: заполните все обязательные поля.`);
     }
-    if (hours < 1 || hours > 10) throw new Error(`Строка ${index + 1}: количество часов должно быть от 1 до 10.`);
+    if (hours < 1 || hours > 10) throw new PublicRequestError(`Строка ${index + 1}: количество часов должно быть от 1 до 10.`);
     const restriction = !keepHistoricalEmployee ? personnelReportEmployeeRestriction(currentEmployee) : null;
     if (restriction) throw new PlacementRequestError(`Строка ${index + 1}: ${restriction.message}`, 400, restriction.code, { employeeId, employeeName: employee?.fullName, row: index + 1 });
-    if (!employee?.position) throw new Error(`Строка ${index + 1}: сотрудник недоступен или у него не заполнена должность.`);
-    if (!isOprEmploymentType(employee.employmentType)) throw new Error(`Строка ${index + 1}: в отчёт рабочих можно добавлять только сотрудников с типом ОПР.`);
+    if (!employee?.position) throw new PublicRequestError(`Строка ${index + 1}: сотрудник недоступен или у него не заполнена должность.`);
+    if (!isOprEmploymentType(employee.employmentType)) throw new PublicRequestError(`Строка ${index + 1}: в отчёт рабочих можно добавлять только сотрудников с типом ОПР.`);
     if (!shifts.has(shiftId) || !zones.has(zoneId) || !mainWorks.has(mainWorkTypeId) || subworks.get(subworkTypeId) !== mainWorkTypeId || !master || (!master.active && !keepHistoricalMaster)) {
-      throw new Error(`Строка ${index + 1}: одно из значений не относится к объекту.`);
+      throw new PublicRequestError(`Строка ${index + 1}: одно из значений не относится к объекту.`);
     }
 
     const employeeTotal = (totals.get(employeeId) ?? 0) + (added.get(employeeId) ?? 0) + hours;
@@ -423,7 +424,7 @@ export async function resolveResponsibleUsers(
     const targetSiteId = asPositiveInteger(payload.siteId);
     const responsible = requestedId ? usersById.get(requestedId) : undefined;
     if (!responsible || !targetSiteId || !canAccessProject(responsible, targetSiteId)) {
-      throw new Error(`Строка ${index + 1}: ответственный прораб не назначен на выбранный объект.`);
+      throw new PublicRequestError(`Строка ${index + 1}: ответственный прораб не назначен на выбранный объект.`);
     }
     return responsible.id;
   });

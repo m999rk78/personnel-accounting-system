@@ -4,6 +4,7 @@ import { randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import pg from "pg";
 import ts from "typescript";
+import { resolveSecurityTestImports } from "./lib/resolve-security-test-imports.mjs";
 import { rolePermissionTemplate } from "../app/permissionModel.ts";
 import { archiveWorkTypesDirectory, saveWorkTypesDirectory } from "../app/workTypesEditingServer.ts";
 
@@ -12,6 +13,7 @@ assert.ok(["localhost", "127.0.0.1", "::1", "[::1]"].includes(hostname), "Use a 
 async function load(path, imports = {}) {
   let code = ts.transpileModule(await readFile(new URL(path, import.meta.url), "utf8"), { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext } }).outputText;
   for (const [specifier, target] of Object.entries(imports)) code = code.replaceAll(JSON.stringify(specifier), JSON.stringify(target));
+  code = resolveSecurityTestImports(code, new URL(path, import.meta.url));
   return `data:text/javascript;base64,${Buffer.from(code).toString("base64")}`;
 }
 const { PostgresDatabase, PostgresStatement } = await import(await load("../db/client.ts", { pg: import.meta.resolve("pg") }));
@@ -30,7 +32,7 @@ const scoped = { ...executor, async transaction(callback) {
 } };
 globalThis.workTypesEditingTestDatabase = scoped;
 const dbModule = `data:text/javascript,${encodeURIComponent("export const getDatabase = () => globalThis.workTypesEditingTestDatabase;")}`;
-const authModule = `data:text/javascript,${encodeURIComponent("export const getAuthUser = async () => globalThis.workTypesEditingTestUser; export function assertSameOrigin(request) { if (request.headers.get('origin') !== new URL(request.url).origin) throw new Error('Invalid origin'); }")}`;
+const authModule = `data:text/javascript,${encodeURIComponent(`import { PublicRequestError } from ${JSON.stringify(new URL("../app/requestErrors.ts", import.meta.url).href)}; export const getAuthUser = async () => globalThis.workTypesEditingTestUser; export function assertSameOrigin(request) { if (request.headers.get('origin') !== new URL(request.url).origin) throw new PublicRequestError('Invalid origin', 403, 'INVALID_ORIGIN'); }`)}`;
 const auditModule = await load("../app/auditLog.ts", { "../db/client": dbModule, "./auth": authModule });
 const { POST } = await import(await load("../app/api/work-types/route.ts", {
   "../../../db/client": dbModule, "../../auth": authModule, "../../auditLog": auditModule,
@@ -58,7 +60,13 @@ const unchanged = async (operation, pattern) => {
 const rejected = async (operation, status) => {
   const before = await snapshot();
   const response = await operation();
-  assert.equal(response.status, status, JSON.stringify(await response.json()));
+  const payload = await response.json();
+  assert.equal(response.status, status, JSON.stringify(payload));
+  if (status === 500) {
+    assert.equal(payload.code, "INTERNAL_ERROR");
+    assert.ok(payload.requestId);
+    assert.doesNotMatch(JSON.stringify(payload), /test_write_failure|check constraint|__fail_save__/);
+  }
   assert.deepEqual(await snapshot(), before, "a rejected request must preserve the entire catalog and audit trail");
 };
 try {
@@ -143,7 +151,7 @@ try {
 
   // The CHECK fails only after a parent insert/update and an earlier child update have executed.
   await unchanged(() => saveWorkTypesDirectory(scoped, 1, batch([{ clientKey: "rollback-parent", name: "Откатить создание" }, { id: 1, clientKey: "rollback-update", name: "Откатить изменение" }], [row(), { clientKey: "failed-child", name: "__fail_save__", parentId: null, parentKey: "rollback-parent" }])), /test_write_failure/);
-  await rejected(() => save([{ clientKey: "route-rollback", name: "Откатить запрос" }], [{ clientKey: "fail", name: "__fail_save__", parentId: null, parentKey: "route-rollback" }]), 400);
+  await rejected(() => save([{ clientKey: "route-rollback", name: "Откатить запрос" }], [{ clientKey: "fail", name: "__fail_save__", parentId: null, parentKey: "route-rollback" }]), 500);
 
   globalThis.workTypesEditingTestUser = user({ update: false });
   assert.equal((await save([{ clientKey: "create-only", name: "Только добавление" }])).status, 200);
@@ -164,7 +172,7 @@ try {
   globalThis.workTypesEditingTestUser = null;
   await rejected(() => archive([1]), 401);
   globalThis.workTypesEditingTestUser = user();
-  await rejected(() => request({ action: "archive", siteId: 1, parents: [1], children: [] }, "https://invalid.test"), 400);
+  await rejected(() => request({ action: "archive", siteId: 1, parents: [1], children: [] }, "https://invalid.test"), 403);
   await rejected(() => save([null]), 400);
   await rejected(() => request(null), 400);
 
@@ -176,7 +184,7 @@ try {
   await unchanged(() => archiveWorkTypesDirectory(scoped, 3, { parents: [5], children: [] }), /закрыт/);
   // Parent archival executes first; a failure in the child update must restore it too.
   await unchanged(() => archiveWorkTypesDirectory(scoped, 1, { parents: [2], children: [] }), /test_write_failure/);
-  await rejected(() => archive([2]), 400);
+  await rejected(() => archive([2]), 500);
 
   globalThis.workTypesEditingTestUser = user({ create: false, update: false });
   const archivedResponse = await archive([1, 1], [2, 2, 3]);

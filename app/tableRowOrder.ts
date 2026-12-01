@@ -1,3 +1,4 @@
+import { PublicRequestError } from "./requestErrors.ts";
 export type RowMovePlacement = "start" | "end" | "before" | "after";
 export type RowOrderId = number | string;
 export type RowMove<Id extends RowOrderId = RowOrderId> = {
@@ -46,7 +47,7 @@ export function moveRowBlock<Id extends RowOrderId>(order: readonly Id[], move: 
   let index = move.placement === "end" ? remaining.length : 0;
   if (move.placement === "before" || move.placement === "after") {
     index = remaining.indexOf(move.targetId!);
-    if (index < 0) throw new Error("Строка назначения больше не существует. Обновите таблицу.");
+    if (index < 0) throw new PublicRequestError("Строка назначения больше не существует. Обновите таблицу.");
     if (move.placement === "after") index++;
   }
   return [...remaining.slice(0, index), ...moving, ...remaining.slice(index)];

@@ -11,6 +11,7 @@ const sourceUrl=source=>`data:text/javascript;base64,${Buffer.from(source).toStr
 const fileUrl=path=>new URL(path,import.meta.url).href;
 async function loadRoute(path,replacements){
   let source=ts.transpileModule(await readFile(new URL(path,import.meta.url),"utf8"),{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.ESNext}}).outputText;
+  source = source.replaceAll('"../../apiErrors.ts"', JSON.stringify(fileUrl("../app/apiErrors.ts")));
   for(const [specifier,target]of Object.entries(replacements))source=source.replaceAll(JSON.stringify(specifier),JSON.stringify(target));
   return import(sourceUrl(source));
 }

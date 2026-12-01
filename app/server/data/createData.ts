@@ -1,3 +1,5 @@
+import { readJsonBody } from "../../requestBody.ts";
+import { PublicRequestError } from "../../requestErrors.ts";
 import { assertSameOrigin, getAuthUser, createInvitation, sendInvitationEmail } from "../../auth";
 import { scopedDataActionAllowed, projectEntitiesAllowed } from "../../projectScopedData";
 import { fetchBitrixEmployeeSnapshot } from "../../bitrix24Sync";
@@ -26,7 +28,7 @@ export async function handlePOST(request: Request) {
     const authUser = await getAuthUser(request);
     if (!authUser) return unauthorized();
     await ensureDatabaseInitialized();
-    const payload = (await request.json()) as EntryPayload & UserPayload & { entries?: EntryPayload[] };
+    const payload = (await readJsonBody(request)) as EntryPayload & UserPayload & { entries?: EntryPayload[] };
     if (payload.action && (!canRunAction(authUser, payload) || !scopedDataActionAllowed(authUser, payload))) return forbidden();
     if (!payload.action) {
       const placementRows = payload.entries?.length ? payload.entries : [payload];
@@ -74,22 +76,22 @@ export async function handlePOST(request: Request) {
     }
     if (payload.action === "acknowledge-bitrix24-difference") {
       const employeeId = asPositiveInteger(payload.employeeId);
-      if (!employeeId) throw new Error("Сотрудник не указан.");
+      if (!employeeId) throw new PublicRequestError("Сотрудник не указан.");
       const expected = payload.warningFingerprints === undefined ? null : payload.warningFingerprints?.[employeeId];
-      if (payload.warningFingerprints !== undefined && typeof expected !== "string") throw new Error("Выполните проверку ещё раз: предупреждение изменилось.");
+      if (payload.warningFingerprints !== undefined && typeof expected !== "string") throw new PublicRequestError("Выполните проверку ещё раз: предупреждение изменилось.");
       const result = await env.DB.prepare(`UPDATE bitrix24_employee_check_states SET acknowledged_at = CURRENT_TIMESTAMP,
         acknowledged_by_user_id = ? WHERE employee_id = ? AND status <> 'blacklisted_in_bitrix'
           AND fingerprint NOT LIKE 'office_transfer:%'
           AND EXISTS (SELECT 1 FROM employees e WHERE e.id = bitrix24_employee_check_states.employee_id AND e.active = 1)
           AND (CAST(? AS text) IS NULL OR fingerprint = ?)`).bind(authUser.id, employeeId, expected, expected).run();
-      if (!result.meta.changes) throw new Error("Предупреждение уже неактуально. Выполните проверку ещё раз.");
+      if (!result.meta.changes) throw new PublicRequestError("Предупреждение уже неактуально. Выполните проверку ещё раз.");
       return Response.json({ ok: true, employeeId });
     }
     if (payload.action === "acknowledge-selected-bitrix24-differences") {
       const employeeIds = [...new Set((Array.isArray(payload.employeeIds) ? payload.employeeIds : [])
         .map(asPositiveInteger).filter((id): id is number => Boolean(id)))];
-      if (!employeeIds.length) throw new Error("Не выбраны сотрудники для подтверждения предупреждений.");
-      if (employeeIds.length > 200) throw new Error("За один раз можно подтвердить не более 200 предупреждений.");
+      if (!employeeIds.length) throw new PublicRequestError("Не выбраны сотрудники для подтверждения предупреждений.");
+      if (employeeIds.length > 200) throw new PublicRequestError("За один раз можно подтвердить не более 200 предупреждений.");
       const expected = payload.warningFingerprints === undefined ? null : JSON.stringify(Object.fromEntries(employeeIds.flatMap(id => {
         const fingerprint = payload.warningFingerprints?.[id];
         return typeof fingerprint === "string" ? [[id, fingerprint]] : [];
@@ -101,7 +103,7 @@ export async function handlePOST(request: Request) {
           AND EXISTS (SELECT 1 FROM employees e WHERE e.id = bitrix24_employee_check_states.employee_id AND e.active = 1)
           AND (CAST(? AS jsonb) IS NULL OR fingerprint = (CAST(? AS jsonb) ->> CAST(employee_id AS text)))
         RETURNING employee_id AS "employeeId"`).bind(authUser.id, employeeIds, expected, expected).all<{ employeeId: number }>();
-      if (!acknowledged.results.length) throw new Error("Выбранные предупреждения уже неактуальны или уже подтверждены.");
+      if (!acknowledged.results.length) throw new PublicRequestError("Выбранные предупреждения уже неактуальны или уже подтверждены.");
       return Response.json({ ok: true, acknowledgedCount: acknowledged.results.length, employeeIds: acknowledged.results.map((row) => row.employeeId) });
     }
     if (payload.action === "create-user") {
@@ -110,15 +112,15 @@ export async function handlePOST(request: Request) {
       await ensureCustomRolesSchema();
       const { role, customRoleId } = await resolveUserRole(payload, env.DB);
       const assignedSiteId = role && requiresAssignedProject(role) ? asPositiveInteger(payload.assignedSiteId) : null;
-      if (!fullName || !/^\S+@\S+\.\S+$/.test(email) || !role || (role && requiresAssignedProject(role) && !assignedSiteId && payload.projectAccess === undefined)) throw new Error("Заполните ФИО, корректный email, роль и доступ к проектам.");
-      if (customRoleId && payload.projectAccess === undefined) throw new Error("Укажите доступ пользователя к проектам.");
-      if (assignedSiteId && !await env.DB.prepare("SELECT id FROM sites WHERE id = ? AND active = 1").bind(assignedSiteId).first()) throw new Error("Выбранный проект не найден или архивирован.");
+      if (!fullName || !/^\S+@\S+\.\S+$/.test(email) || !role || (role && requiresAssignedProject(role) && !assignedSiteId && payload.projectAccess === undefined)) throw new PublicRequestError("Заполните ФИО, корректный email, роль и доступ к проектам.");
+      if (customRoleId && payload.projectAccess === undefined) throw new PublicRequestError("Укажите доступ пользователя к проектам.");
+      if (assignedSiteId && !await env.DB.prepare("SELECT id FROM sites WHERE id = ? AND active = 1").bind(assignedSiteId).first()) throw new PublicRequestError("Выбранный проект не найден или архивирован.");
       const duplicate = await env.DB.prepare("SELECT id FROM app_users WHERE email = ? AND active = 1").bind(email).first();
-      if (duplicate) throw new Error("Пользователь с таким email уже существует.");
+      if (duplicate) throw new PublicRequestError("Пользователь с таким email уже существует.");
       const userId = await env.DB.transaction(async db => {
         await db.prepare("SELECT pg_advisory_xact_lock(hashtext(?))").bind("user-role-management").first();
         const freshRole = await resolveUserRole(payload, db);
-        if (freshRole.role !== role || freshRole.customRoleId !== customRoleId) throw new Error("Роль изменилась. Обновите список ролей.");
+        if (freshRole.role !== role || freshRole.customRoleId !== customRoleId) throw new PublicRequestError("Роль изменилась. Обновите список ролей.");
         const result = await db.prepare("INSERT INTO app_users (full_name, email, role, assigned_site_id, custom_role_id) VALUES (?, ?, ?, ?, ?)").bind(fullName, email, role, assignedSiteId, customRoleId).run();
         const id = Number(result.meta.last_row_id);
         if (payload.projectAccess !== undefined || payload.canViewPendingReports !== undefined || role === "viewer" || customRoleId) {
@@ -136,10 +138,10 @@ export async function handlePOST(request: Request) {
       const department = payload.department?.trim() ?? "";
       const position = payload.position?.trim() ?? "";
       const projectSiteId = asPositiveInteger(payload.projectSiteId);
-      if (!fullName || !employmentType || !department || !position) throw new Error("Заполните ФИО, тип, отдел и должность сотрудника.");
+      if (!fullName || !employmentType || !department || !position) throw new PublicRequestError("Заполните ФИО, тип, отдел и должность сотрудника.");
       await validateEmployeeDirectoryValues(employmentType, department, position, projectSiteId);
       const duplicate = await env.DB.prepare("SELECT id FROM employees WHERE full_name = ? AND active = 1").bind(fullName).first();
-      if (duplicate) throw new Error("Рабочий с таким ФИО уже существует.");
+      if (duplicate) throw new PublicRequestError("Рабочий с таким ФИО уже существует.");
       const result = await env.DB.prepare("INSERT INTO employees (full_name, employment_type, department, position, source, site_id, availability_status, sort_order) VALUES (?, ?, ?, ?, 'manual', ?, ?, (SELECT COALESCE(MAX(sort_order), 0) + 1 FROM employees))")
         .bind(fullName, employmentType, department, position, projectSiteId, projectSiteId ? "on_site" : "unassigned").run();
       if (projectSiteId) {
@@ -151,15 +153,15 @@ export async function handlePOST(request: Request) {
     if (payload.action === "reorder-employees") {
       const rawIds = Array.isArray(payload.employeeIds) ? payload.employeeIds : [];
       const employeeIds = rawIds.map(asPositiveInteger);
-      if (!employeeIds.length) throw new Error("Передайте новый порядок сотрудников.");
-      if (employeeIds.length > 5000) throw new Error("За один раз можно упорядочить не более 5000 сотрудников.");
-      if (employeeIds.some((id) => !id) || new Set(employeeIds).size !== employeeIds.length) throw new Error("Список порядка содержит некорректные или повторяющиеся строки.");
+      if (!employeeIds.length) throw new PublicRequestError("Передайте новый порядок сотрудников.");
+      if (employeeIds.length > 5000) throw new PublicRequestError("За один раз можно упорядочить не более 5000 сотрудников.");
+      if (employeeIds.some((id) => !id) || new Set(employeeIds).size !== employeeIds.length) throw new PublicRequestError("Список порядка содержит некорректные или повторяющиеся строки.");
       const orderedIds = employeeIds as number[];
       await env.DB.transaction(async (db) => {
         const activeEmployees = await db.prepare(`SELECT id FROM employees WHERE ${currentEmployeeDirectoryFilter("employees")}`).all<{ id: number }>();
         const activeIds = new Set(activeEmployees.results.map((employee) => employee.id));
         if (activeIds.size !== orderedIds.length || orderedIds.some((id) => !activeIds.has(id))) {
-          throw new Error("Список сотрудников изменился. Обновите таблицу и повторите перенос строки.");
+          throw new PublicRequestError("Список сотрудников изменился. Обновите таблицу и повторите перенос строки.");
         }
         const updates = orderedIds.map((employeeId, index) => db.prepare(`UPDATE employees SET sort_order = ? WHERE id = ? AND ${currentEmployeeDirectoryFilter("employees")}`).bind(index + 1, employeeId));
         for (let offset = 0; offset < updates.length; offset += 100) await db.batch(updates.slice(offset, offset + 100));
@@ -169,13 +171,13 @@ export async function handlePOST(request: Request) {
     if (payload.action === "assign-employee-project") {
       const employeeId = asPositiveInteger(payload.employeeId);
       const siteId = asPositiveInteger(payload.siteId);
-      if (!employeeId || !siteId) throw new Error("Выберите сотрудника и проект.");
+      if (!employeeId || !siteId) throw new PublicRequestError("Выберите сотрудника и проект.");
       return await env.DB.transaction(async db => {
         const employee = await db.prepare(`SELECT id FROM employees WHERE id = ? AND ${currentEmployeeDirectoryFilter("employees")} FOR UPDATE`).bind(employeeId).first();
-        if (!employee || !await db.prepare("SELECT id FROM sites WHERE id = ? AND active = 1").bind(siteId).first()) throw new Error("Сотрудник или проект не найден.");
+        if (!employee || !await db.prepare("SELECT id FROM sites WHERE id = ? AND active = 1").bind(siteId).first()) throw new PublicRequestError("Сотрудник или проект не найден.");
         if (!await projectEntitiesAllowed(db, authUser, "employee", [employeeId], false, true)) return forbidden();
         const active = await db.prepare("SELECT id FROM employee_project_assignments WHERE employee_id = ? AND site_id = ? AND active = 1").bind(employeeId, siteId).first();
-        if (active) throw new Error("Сотрудник уже добавлен в этот проект.");
+        if (active) throw new PublicRequestError("Сотрудник уже добавлен в этот проект.");
         await db.prepare("INSERT INTO employee_project_assignments (employee_id, site_id, source, start_date) VALUES (?, ?, 'manual', CURRENT_DATE)").bind(employeeId, siteId).run();
         await db.prepare(`UPDATE employees SET site_id = COALESCE(site_id, ?),
           availability_status = CASE WHEN source = 'bitrix24' THEN availability_status ELSE 'on_site' END
@@ -187,9 +189,9 @@ export async function handlePOST(request: Request) {
       const employmentType = payload.employmentType?.trim() ?? "";
       const department = payload.department?.trim() ?? "";
       const position = payload.position?.trim() ?? "";
-      if (!employmentType || !department || !position) throw new Error("Заполните тип, отдел и должность.");
+      if (!employmentType || !department || !position) throw new PublicRequestError("Заполните тип, отдел и должность.");
       const result = await env.DB.prepare("INSERT OR IGNORE INTO position_catalog (employment_type, department, position) VALUES (?, ?, ?)").bind(employmentType, department, position).run();
-      if (!result.meta.changes) throw new Error("Такая должность уже есть в списке.");
+      if (!result.meta.changes) throw new PublicRequestError("Такая должность уже есть в списке.");
       await reconcilePositionCatalogOptions();
       return Response.json({ id: result.meta.last_row_id }, { status: 201 });
     }
@@ -207,12 +209,12 @@ export async function handlePOST(request: Request) {
     }
     if (payload.action === "import-positions") {
       const rows = payload.positions;
-      if (!Array.isArray(rows) || !rows.length || rows.length > 2000) throw new Error("В файле должно быть от 1 до 2000 должностей.");
+      if (!Array.isArray(rows) || !rows.length || rows.length > 2000) throw new PublicRequestError("В файле должно быть от 1 до 2000 должностей.");
       const prepared = rows.map((row, index) => {
         const employmentType = typeof row?.employmentType === "string" ? row.employmentType.trim() : "";
         const department = typeof row?.department === "string" ? row.department.trim() : "";
         const position = typeof row?.position === "string" ? row.position.trim() : "";
-        if (!employmentType || !department || !position) throw new Error(`Строка ${index + 1}: заполните тип, отдел и должность.`);
+        if (!employmentType || !department || !position) throw new PublicRequestError(`Строка ${index + 1}: заполните тип, отдел и должность.`);
         return { employmentType, department, position };
       });
       const result = await env.DB.transaction(async db => {
@@ -255,12 +257,12 @@ export async function handlePOST(request: Request) {
             const updated = await db.prepare(`UPDATE employees SET employment_type = ?, department = ?, position = ?, site_id = ?,
               availability_status = CASE WHEN source = 'bitrix24' THEN availability_status ELSE ? END
               WHERE id = ? AND ${currentEmployeeDirectoryFilter("employees")}`).bind(row.employmentType, row.department, row.position, row.siteIds[0] ?? null, row.siteIds.length ? "on_site" : "unassigned", employeeId).run();
-            if (updated.meta.changes !== 1) throw new Error(`Не удалось обновить сотрудника «${row.fullName}». Изменения импорта отменены.`);
+            if (updated.meta.changes !== 1) throw new PublicRequestError(`Не удалось обновить сотрудника «${row.fullName}». Изменения импорта отменены.`);
           } else {
             const inserted = await db.prepare("INSERT INTO employees (full_name, employment_type, department, position, source, site_id, availability_status, sort_order) VALUES (?, ?, ?, ?, 'excel', ?, ?, (SELECT COALESCE(MAX(sort_order), 0) + 1 FROM employees))")
               .bind(row.fullName, row.employmentType, row.department, row.position, row.siteIds[0] ?? null, row.siteIds.length ? "on_site" : "unassigned").run();
             employeeId = Number(inserted.meta.last_row_id);
-            if (!Number.isSafeInteger(employeeId) || employeeId <= 0) throw new Error(`Не удалось добавить сотрудника «${row.fullName}». Изменения импорта отменены.`);
+            if (!Number.isSafeInteger(employeeId) || employeeId <= 0) throw new PublicRequestError(`Не удалось добавить сотрудника «${row.fullName}». Изменения импорта отменены.`);
           }
           importedEmployeeIds.push(employeeId);
           for (const siteId of row.siteIds) {
@@ -286,9 +288,9 @@ export async function handlePOST(request: Request) {
     }
     if (payload.action === "create-site") {
       const name = payload.name?.trim() ?? "";
-      if (!name) throw new Error("Заполните название объекта.");
+      if (!name) throw new PublicRequestError("Заполните название объекта.");
       const duplicate = await env.DB.prepare("SELECT id FROM sites WHERE name = ? AND active = 1").bind(name).first();
-      if (duplicate) throw new Error("Объект с таким названием уже существует.");
+      if (duplicate) throw new PublicRequestError("Объект с таким названием уже существует.");
       const code = `SITE-${crypto.randomUUID().replaceAll("-", "").slice(0, 12).toLocaleUpperCase()}`;
       const result = await env.DB.prepare("INSERT INTO sites (name, code, timezone) VALUES (?, ?, 'Europe/Moscow')").bind(name, code).run();
       const newSiteId = Number(result.meta.last_row_id);
@@ -302,10 +304,10 @@ export async function handlePOST(request: Request) {
       const directory = directoryTable(payload.entity);
       const siteId = asPositiveInteger(payload.siteId);
       const rows = payload.directories ?? [];
-      if (!directory || directory.global || directory.key === "shift" || !siteId) throw new Error("Укажите проект и доступный справочник.");
-      if (!rows.length || rows.length > 500) throw new Error("Подготовьте от 1 до 500 строк справочника.");
+      if (!directory || directory.global || directory.key === "shift" || !siteId) throw new PublicRequestError("Укажите проект и доступный справочник.");
+      if (!rows.length || rows.length > 500) throw new PublicRequestError("Подготовьте от 1 до 500 строк справочника.");
       const site = await env.DB.prepare("SELECT id FROM sites WHERE id = ? AND active = 1").bind(siteId).first();
-      if (!site) throw new Error("Выбранный проект не найден или уже закрыт.");
+      if (!site) throw new PublicRequestError("Выбранный проект не найден или уже закрыт.");
       if (directory.key === "subworkType") {
         const ids = await saveSubworkDirectory(env.DB, siteId, rows);
         return Response.json({ count: ids.length }, { status: 201 });
@@ -313,7 +315,7 @@ export async function handlePOST(request: Request) {
       const existing = await env.DB.prepare(`SELECT id, name FROM ${directory.table} WHERE site_id = ? AND active = 1`).bind(siteId).all<{ id: number; name: string }>();
       const existingById = new Map(existing.results.map((item) => [item.id, item]));
       const editedIds = rows.map((row) => asPositiveInteger(row.directoryId)).filter((id): id is number => Boolean(id));
-      if (new Set(editedIds).size !== editedIds.length) throw new Error("Одна строка справочника добавлена в редактирование несколько раз.");
+      if (new Set(editedIds).size !== editedIds.length) throw new PublicRequestError("Одна строка справочника добавлена в редактирование несколько раз.");
       const employeeById = new Map<number, string>();
       if (directory.key === "master") {
         const employees = await env.DB.prepare(`SELECT e.id, e.full_name AS fullName FROM employees e
@@ -325,12 +327,12 @@ export async function handlePOST(request: Request) {
       const occupiedNames = new Set(existing.results.filter((item) => !editedIds.includes(item.id)).map((item) => normalizeName(item.name)));
       const prepared = rows.map((row, index) => {
         const directoryId = asPositiveInteger(row.directoryId);
-        if (directoryId && !existingById.has(directoryId)) throw new Error(`Строка ${index + 1}: значение справочника не найдено.`);
+        if (directoryId && !existingById.has(directoryId)) throw new PublicRequestError(`Строка ${index + 1}: значение справочника не найдено.`);
         const employeeId = asPositiveInteger(row.employeeId);
         const name = directory.key === "master" ? employeeById.get(employeeId ?? 0) ?? "" : row.name?.trim() ?? "";
-        if (!name) throw new Error(`Строка ${index + 1}: ${directory.key === "master" ? "выберите мастера из сотрудников текущего проекта" : "заполните название"}.`);
+        if (!name) throw new PublicRequestError(`Строка ${index + 1}: ${directory.key === "master" ? "выберите мастера из сотрудников текущего проекта" : "заполните название"}.`);
         const normalizedName = normalizeName(name);
-        if (occupiedNames.has(normalizedName)) throw new Error(`Строка ${index + 1}: значение «${name}» уже есть в справочнике.`);
+        if (occupiedNames.has(normalizedName)) throw new PublicRequestError(`Строка ${index + 1}: значение «${name}» уже есть в справочнике.`);
         occupiedNames.add(normalizedName);
         return { directoryId, name };
       });
@@ -338,15 +340,15 @@ export async function handlePOST(request: Request) {
         ? env.DB.prepare(`UPDATE ${directory.table} SET name = ? WHERE id = ? AND site_id = ? AND active = 1`).bind(row.name, row.directoryId, siteId)
         : env.DB.prepare(`INSERT INTO ${directory.table} (site_id, name) VALUES (?, ?)`).bind(siteId, row.name));
       const results = await env.DB.batch(statements);
-      if (results.some((result) => !result.meta.changes)) throw new Error("Не удалось сохранить одну из строк справочника.");
+      if (results.some((result) => !result.meta.changes)) throw new PublicRequestError("Не удалось сохранить одну из строк справочника.");
       return Response.json({ count: prepared.length }, { status: 201 });
     }
     if (payload.action === "create-directory") {
       const directory = directoryTable(payload.entity);
       const siteId = asPositiveInteger(payload.siteId);
       let name = payload.name?.trim() ?? "";
-      if (!directory || !name || (!directory.global && !siteId)) throw new Error("Укажите справочник, объект и название значения.");
-      if (directory.key === "shift") throw new Error("Смены фиксированы для всех проектов: день и ночь.");
+      if (!directory || !name || (!directory.global && !siteId)) throw new PublicRequestError("Укажите справочник, объект и название значения.");
+      if (directory.key === "shift") throw new PublicRequestError("Смены фиксированы для всех проектов: день и ночь.");
       if (directory.key === "subworkType") {
         const ids = await saveSubworkDirectory(env.DB, siteId!, [{ name, mainWorkTypeId: payload.mainWorkTypeId }]);
         return Response.json({ id: ids[0] }, { status: 201 });
@@ -356,13 +358,13 @@ export async function handlePOST(request: Request) {
         const employee = employeeId ? await env.DB.prepare(`SELECT e.full_name AS fullName FROM employees e
           JOIN employee_project_assignments epa ON epa.employee_id = e.id AND epa.site_id = ? AND epa.active = 1
           WHERE e.id = ? AND ${currentEmployeeDirectoryFilter("e")}`).bind(siteId, employeeId).first<{ fullName: string }>() : null;
-        if (!employee) throw new Error("Выберите мастера из сотрудников текущего проекта.");
+        if (!employee) throw new PublicRequestError("Выберите мастера из сотрудников текущего проекта.");
         name = employee.fullName;
       }
       const duplicate = directory.global
         ? await env.DB.prepare("SELECT id FROM personnel_options WHERE kind = ? AND name = ? AND active = 1").bind(directory.key, name).first()
         : await env.DB.prepare(`SELECT id FROM ${directory.table} WHERE site_id = ? AND name = ? AND active = 1`).bind(siteId, name).first();
-      if (duplicate) throw new Error("Такое значение уже есть в выбранном справочнике.");
+      if (duplicate) throw new PublicRequestError("Такое значение уже есть в выбранном справочнике.");
       const result = directory.global
         ? await env.DB.prepare("INSERT INTO personnel_options (kind, name) VALUES (?, ?)").bind(directory.key, name).run()
         : await env.DB.prepare(`INSERT INTO ${directory.table} (site_id, name) VALUES (?, ?)`).bind(siteId, name).run();

@@ -1,4 +1,5 @@
 import { createTableXlsx, createPlacementXlsx, createPlacementTemplateXlsx, createEquipmentPlacementXlsx, createEquipmentPlacementTemplateXlsx, parseTableXlsx, parsePlacementXlsx, parseEquipmentEntriesXlsx, parseEquipmentRegistryXlsx } from "../../app/placementXlsx";
+import { XLSX_IMPORT_LIMITS } from "../../app/xlsxImportLimits";
 
 const ns = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
 const relationshipNs = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
@@ -66,6 +67,29 @@ const tests: Array<[string, () => Promise<void>]> = [
   ["Формула без рассчитанного значения не превращается в пустую ячейку", async () => { const book = await customWorkbook([worksheet(row(1, ["Название"]) + '<row r="9"><c r="A9"><f>1+1</f></c></row>')]); await rejects(() => parseTableXlsx(book, ["Название"]), /Строка Excel 9.*рассчитанного значения/); }],
   ["Сломанный ZIP и повреждённые данные XLSX дают понятную ошибку", async () => { await rejects(() => parseTableXlsx(new File(["abc"], "bad.xlsx"), ["Название"]), /корректным XLSX/); const original = createTableXlsx("Тест", "Тест", ["Название"], [["Тест"]]); const bytes = new Uint8Array(await original.arrayBuffer()); const marker = enc.encode("Название"); const at = bytes.findIndex((_, index) => marker.every((byte, offset) => bytes[index + offset] === byte)); bytes[at] ^= 1; await rejects(() => parseTableXlsx(new File([bytes], "bad.xlsx"), ["Название"]), /повреждён/); }],
   ["XML в выгрузке валиден, имена листов совместимы с Excel", async () => { const parts = await unpackStored(createTableXlsx("'Очень длинное имя / таблицы : ? * [test]'", "Тест", ["Название"], [["Значение\u0002"]])); const parser = new DOMParser(); for (const part of parts) assert(!parser.parseFromString(part.content, "application/xml").querySelector("parsererror"), `Ошибка XML: ${part.name}`); const workbook = parser.parseFromString(parts.find((part) => part.name === "xl/workbook.xml")!.content, "application/xml"); const name = workbook.getElementsByTagName("sheet")[0].getAttribute("name")!; assert(name.length <= 31 && ![...name].some((character) => "\\/?*[]:".includes(character)), "Имя листа несовместимо с Excel"); assert(!parts.find((part) => part.name === "xl/worksheets/sheet1.xml")!.content.includes('mergeCell ref="A1:A1"'), "Нельзя объединять одну ячейку"); }],
+  ["Лимиты импорта: большой обычный экспорт сохраняет 2000 строк и 35 столбцов", async () => {
+    const headers = Array.from({ length: 35 }, (_, index) => `Колонка ${index + 1}`);
+    const values = Array.from({ length: 2_000 }, (_, rowIndex) => headers.map((_, column) => `${rowIndex + 1}/${column + 1}`));
+    const result = await parseTableXlsx(file(createTableXlsx("Большая таблица", "Проверка", headers, values)), headers);
+    equal(result.length, 2_000); equal(result[0]["Колонка 1"], "1/1"); equal(result[1_999]["Колонка 35"], "2000/35");
+  }],
+  ["Лимиты импорта: DEFLATE останавливается при поддельном распакованном размере", async () => {
+    const book = await customWorkbook([worksheet(row(1, ["Название"]) + row(2, ["Тест"]))], { compressed: true });
+    const bytes = await book.arrayBuffer(); const view = new DataView(bytes); const central = view.getUint32(bytes.byteLength - 22 + 16, true);
+    view.setUint32(central + 24, 1, true);
+    await rejects(() => parseTableXlsx(file(new Blob([bytes])), ["Название"]), /распакованные данные превышают/);
+  }],
+  ["Лимиты импорта: чрезмерное число строк отклоняется до создания XML-таблицы", async () => {
+    const book = await customWorkbook([worksheet("<row/>".repeat(XLSX_IMPORT_LIMITS.rows + 1))], { compressed: true });
+    await rejects(() => parseTableXlsx(book, ["Название"]), /более 100000 строк/);
+  }],
+  ["Лимиты импорта: DTD и чрезмерные текстовые значения отклоняются", async () => {
+    const dtd = '<!DOCTYPE worksheet [<!ENTITY example "Значение">]>' + worksheet(row(1, ["Название"]));
+    const dtdBook = await customWorkbook([dtd]);
+    await rejects(() => parseTableXlsx(dtdBook, ["Название"]), /объявления XML/);
+    const longText = await customWorkbook([worksheet(row(1, ["Название"]) + row(2, ["x".repeat(XLSX_IMPORT_LIMITS.stringCharacters + 1)]))]);
+    await rejects(() => parseTableXlsx(longText, ["Название"]), /символов в ячейке/);
+  }],
 ];
 
 const run = document.getElementById("run") as HTMLButtonElement;

@@ -1,3 +1,5 @@
+import { logServerError } from "./apiErrors.ts";
+import { readJsonBody } from "./requestBody.ts";
 import { getDatabase } from "../db/client";
 import { getAuthUser, type AuthUser } from "./auth";
 
@@ -90,7 +92,7 @@ function safeAuditValue(value: unknown, key = "", depth = 0, maxDepth = 5): unkn
 async function requestPayload(request: Request) {
   if (!request.headers.get("content-type")?.includes("application/json")) return {} as Record<string, unknown>;
   try {
-    const value = await request.json();
+    const value = await readJsonBody(request);
     return value && typeof value === "object" ? value as Record<string, unknown> : {};
   } catch {
     return {} as Record<string, unknown>;
@@ -520,7 +522,7 @@ async function auditContext(path: string, payload: Record<string, unknown>, befo
     };
     const results = await Promise.allSettled([readRows(false, approvedIds), readRows(true, draftIds)]);
     for (const result of results) {
-      if (result.status === "rejected") { console.error("Audit row label lookup failed", result.reason); continue; }
+      if (result.status === "rejected") { logServerError("audit.row-label", result.reason); continue; }
       for (const row of result.value) {
         const entityId = positiveInteger(row.entityId);
         if (!entityId || !orderIds.includes(row.token) || typeof row.label !== "string" || !row.label.trim()) continue;
@@ -563,7 +565,7 @@ async function auditContext(path: string, payload: Record<string, unknown>, befo
   }
   const loads = await Promise.allSettled([...ids].map(([kind, selected]) => loadKind(kind, selected)));
   // Enrichment failure must never suppress the original successful audit event.
-  for (const result of loads) if (result.status === "rejected") console.error("Audit reference lookup failed", result.reason);
+  for (const result of loads) if (result.status === "rejected") logServerError("audit.reference", result.reason);
   if (catalogKind && affectedIds.length) {
     const affected = (rowsByKind.get(catalogKind) ?? []).filter(row => affectedIds.includes(Number(row.id))).map(row => ({ ...row, ...((catalogKind === "employee" || catalogKind === "equipment") ? { assignments: assignments.get(Number(row.id)) ?? [] } : {}) }));
     if (affected.length === 1) before = affected[0];
@@ -603,7 +605,7 @@ export async function prepareAuditEvent(request: Request): Promise<AuditDraft | 
     const site = siteId ? await getDatabase().prepare("SELECT name FROM sites WHERE id = ?").bind(siteId).first<{ name: string }>() : null;
     let context: AuditContext | undefined;
     try { context = await auditContext(url.pathname, payload, beforeData, description.entityType, description.entityId); }
-    catch (error) { console.error("Audit context lookup failed", error); }
+    catch (error) { logServerError("audit.context", error); }
     return {
       actor,
       ...description,
@@ -615,7 +617,7 @@ export async function prepareAuditEvent(request: Request): Promise<AuditDraft | 
       ...(context ? { context } : {}),
     };
   } catch (error) {
-    console.error("Audit preparation failed", error);
+    logServerError("audit.prepare", error);
     return null;
   }
 }
@@ -663,7 +665,7 @@ export async function withAuditTrail(request: Request, handler: (request: Reques
   const response = await handler(request);
   if (draft && response.ok) {
     try { await finishAuditEvent(draft, response); }
-    catch (error) { console.error("Audit write failed", error); }
+    catch (error) { logServerError("audit.write", error); }
   }
   return response;
 }

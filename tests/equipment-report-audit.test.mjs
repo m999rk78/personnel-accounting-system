@@ -28,6 +28,9 @@ const boundary = `data:text/javascript;base64,${Buffer.from(`export const getDat
 const source = await readFile(new URL("../app/auditLog.ts", import.meta.url), "utf8");
 let code = ts.transpileModule(source, { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext } }).outputText;
 code = code.replaceAll('"../db/client"', JSON.stringify(boundary)).replaceAll('"./auth"', JSON.stringify(boundary));
+for (const helper of ["apiErrors", "requestBody"]) {
+  code = code.replaceAll(JSON.stringify(`./${helper}.ts`), JSON.stringify(new URL(`../app/${helper}.ts`, import.meta.url).href));
+}
 const { withAuditTrail } = await import(`data:text/javascript;base64,${Buffer.from(code).toString("base64")}`);
 const request = payload => new Request("http://localhost/api/equipment-report", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(payload) });
 

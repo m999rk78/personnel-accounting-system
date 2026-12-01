@@ -11,6 +11,7 @@ import pg from "pg";
 import { drizzle } from "drizzle-orm/node-postgres";
 import { migrate } from "drizzle-orm/node-postgres/migrator";
 import ts from "typescript";
+import { resolveSecurityTestImports } from "./lib/resolve-security-test-imports.mjs";
 
 assert.ok(process.env.DATABASE_URL, "Set DATABASE_URL to the local PostgreSQL server.");
 const sourceUrl = new URL(process.env.DATABASE_URL);
@@ -28,6 +29,7 @@ let created = false, pool, migrationDirectory;
 async function compile(path, imports = {}) {
   let code = ts.transpileModule(await readFile(new URL(path, import.meta.url), "utf8"), { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext } }).outputText;
   for (const [specifier, target] of Object.entries(imports)) code = code.replaceAll(JSON.stringify(specifier), JSON.stringify(target));
+  code = resolveSecurityTestImports(code, new URL(path, import.meta.url));
   return `data:text/javascript;base64,${Buffer.from(code).toString("base64")}`;
 }
 async function run(script) {
@@ -151,6 +153,8 @@ try {
     for (const script of [
       "scripts/test-personnel-report-integration.mjs",
       "scripts/test-equipment-report-integration.mjs",
+      "scripts/test-equipment-timesheet-integrity.mjs",
+      "scripts/test-auth-security-integration.mjs",
       "scripts/test-report-date-integration.mjs",
       "scripts/test-table-order-integration.mjs",
       "scripts/test-personnel-import-order-integration.mjs",

@@ -6,7 +6,10 @@ const root = new URL("../../", import.meta.url);
 const sourceUrl = value => `data:text/javascript;base64,${Buffer.from(value).toString("base64")}`;
 const appUrl = name => new URL(`app/${name}.ts`, root).href;
 async function compile(path, replacements) {
-  return compileModuleGraph(new URL(path, root), replacements);
+  return compileModuleGraph(new URL(path, root), {
+    ...Object.fromEntries(["apiErrors", "requestBody", "requestErrors"].map(name => [appUrl(name), appUrl(name)])),
+    ...replacements,
+  });
 }
 
 export function memoryProjectAccessDatabase() {

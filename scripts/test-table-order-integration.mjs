@@ -4,6 +4,7 @@ import { readFile } from "node:fs/promises";
 import { randomUUID } from "node:crypto";
 import pg from "pg";
 import ts from "typescript";
+import { resolveSecurityTestImports } from "./lib/resolve-security-test-imports.mjs";
 import { rolePermissionTemplate } from "../app/permissionModel.ts";
 
 const host = process.env.DATABASE_URL ? new URL(process.env.DATABASE_URL).hostname : process.env.PGHOST;
@@ -11,6 +12,7 @@ assert.ok(["localhost", "127.0.0.1", "::1", "[::1]"].includes(host), "Use a loop
 async function load(path, imports = {}) {
   let code = ts.transpileModule(await readFile(new URL(path, import.meta.url), "utf8"), { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext } }).outputText;
   for (const [specifier, target] of Object.entries(imports)) code = code.replaceAll(JSON.stringify(specifier), JSON.stringify(target));
+  code = resolveSecurityTestImports(code, new URL(path, import.meta.url));
   return `data:text/javascript;base64,${Buffer.from(code).toString("base64")}`;
 }
 const { PostgresDatabase, PostgresStatement } = await import(await load("../db/client.ts", { pg: import.meta.resolve("pg") }));

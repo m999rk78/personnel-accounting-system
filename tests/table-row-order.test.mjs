@@ -76,6 +76,7 @@ async function serverModule() {
   let code = ts.transpileModule(await readFile(new URL("../app/tableRowOrderServer.ts", import.meta.url), "utf8"), { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext } }).outputText;
   const databaseStub = `data:text/javascript,${encodeURIComponent("export function getDatabase(){ throw new Error('Use the injected executor'); }")}`;
   code = code.replaceAll('"./roles.ts"', JSON.stringify(new URL("../app/roles.ts", import.meta.url).href)).replaceAll('"./workTypesRowOrder"', JSON.stringify(new URL("../app/workTypesRowOrder.ts", import.meta.url).href)).replaceAll('"./personnelReportRowOrder"', JSON.stringify(new URL("../app/personnelReportRowOrder.ts", import.meta.url).href)).replaceAll('"./equipmentReportRowOrder"', JSON.stringify(new URL("../app/equipmentReportRowOrder.ts", import.meta.url).href)).replaceAll('"../db/client"', JSON.stringify(databaseStub)).replaceAll('"./permissionModel"', JSON.stringify(new URL("../app/permissionModel.ts", import.meta.url).href)).replaceAll('"./tableRowOrder"', JSON.stringify(new URL("../app/tableRowOrder.ts", import.meta.url).href));
+  for (const helper of ["apiErrors", "requestBody", "requestErrors"]) for (const prefix of ["./", "../../"]) code = code.replaceAll(JSON.stringify(`${prefix}${helper}.ts`), JSON.stringify(new URL(`../app/${helper}.ts`, import.meta.url).href));
   return import(`data:text/javascript;base64,${Buffer.from(code).toString("base64")}`);
 }
 

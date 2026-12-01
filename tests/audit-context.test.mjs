@@ -16,6 +16,9 @@ let code = ts.transpileModule(await readFile(new URL("../app/auditLog.ts", impor
   compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext },
 }).outputText;
 code = code.replaceAll('"../db/client"', JSON.stringify(boundaryUrl)).replaceAll('"./auth"', JSON.stringify(boundaryUrl));
+for (const helper of ["apiErrors", "requestBody"]) {
+  code = code.replaceAll(JSON.stringify(`./${helper}.ts`), JSON.stringify(new URL(`../app/${helper}.ts`, import.meta.url).href));
+}
 const audit = await import(asModule(code));
 
 function fixture() {
@@ -133,7 +136,8 @@ test("an unavailable enrichment lookup never loses a successful audit event",asy
     assert.equal(response.status,200);
     assert.equal(events.length,1);
     assert.equal(JSON.parse(events[0][11]).context,undefined);
-    assert.ok(errors.some(([message])=>message==="Audit context lookup failed"));
+    assert.ok(errors.some(([message, detail]) => message === "Application operation failed" && detail.operation === "audit.context" && typeof detail.requestId === "string"));
+    assert.doesNotMatch(JSON.stringify(errors), /Reference lookup unavailable/);
   } finally {console.error=original;}
 });
 

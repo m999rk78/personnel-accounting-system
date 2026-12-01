@@ -3,6 +3,8 @@ import {createHash} from 'node:crypto';
 import {readFile} from 'node:fs/promises';
 import test from 'node:test';
 import ts from 'typescript';
+import { PublicRequestError } from '../app/requestErrors.ts';
+import { logServerError } from '../app/apiErrors.ts';
 import * as bitrix from '../app/bitrix24Sync.ts';
 import {bitrixReviewUpdateIds} from '../app/bitrixReviewSelection.ts';
 
@@ -136,7 +138,7 @@ function fixture(initial=[local()],{failActiveUpdate=false,failLinkAttach=false,
     selectBitrixEmployeesForImport:full=>bitrix.selectBitrixEmployeesForImport(full,reviewScope),selectLinkedBitrixEmployeesForReview:(full,ids)=>bitrix.selectLinkedBitrixEmployeesForReview(full,ids,reviewScope),
     bitrixOfficeTransferDirection:(remote,employee)=>bitrix.bitrixOfficeTransferDirection(remote,employee,reviewScope),
     validateEmployeeDirectoryValues:async(...args)=>validations.push(args),fetchBitrixEmployeeSnapshot:async()=>[],process:{env:{BITRIX24_SYNC_ENABLED:'true'}}};
-  const compile=(code,names,extra={})=>{const deps={...environment,...extra};const js=ts.transpileModule(code,{compilerOptions:{target:ts.ScriptTarget.ES2022}}).outputText;return new Function(...Object.keys(deps),`${js};return {${names.join(',')}};`)(...Object.values(deps));};
+  const compile=(code,names,extra={})=>{const deps={PublicRequestError,logServerError,...environment,...extra};const js=ts.transpileModule(code,{compilerOptions:{target:ts.ScriptTarget.ES2022}}).outputText;return new Function(...Object.keys(deps),`${js};return {${names.join(',')}};`)(...Object.values(deps));};
   const api=compile(reviewCode,['buildBitrixInspection','createBitrixEmployee','updateBitrixEmployee','updateSelectedBitrixEmployees','deleteBitrixEmployee','linkBitrixEmployees']);
   return {api,state:()=>structuredClone(state),queries,writes,validations,setCheck(id,status){state.checks.set(id,{status,details:'Предыдущее предупреждение',fingerprint:`old-${id}`,acknowledgedAt:null,acknowledgedBy:null});},acknowledge(id){Object.assign(state.checks.get(id),{acknowledgedAt:'accepted',acknowledgedBy:99});},sync:async full=>compile(syncCode,['synchronizeBitrixEmployees'],{fetchBitrixEmployeeSnapshot:async()=>full}).synchronizeBitrixEmployees()};
 }

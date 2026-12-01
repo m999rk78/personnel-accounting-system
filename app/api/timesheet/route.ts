@@ -1,3 +1,5 @@
+import { requestErrorResponse } from "../../apiErrors.ts";
+import { readJsonBody } from "../../requestBody.ts";
 import { canAccessProject } from "../../roles";
 import { getDatabase, type PostgresDatabase } from "../../../db/client";
 import { withAuditTrail } from "../../auditLog";
@@ -294,8 +296,7 @@ export async function GET(request: Request) {
     });
     return Response.json(rangeRequested ? { months: payloads } : payloads[0]);
   } catch (error) {
-    console.error("Timesheet request failed", error);
-    return errorResponse(error instanceof Error ? error.message : "Не удалось сформировать табель.", 500);
+    return requestErrorResponse(error, "Не удалось сформировать табель.", "timesheet.read");
   }
 }
 
@@ -307,7 +308,7 @@ async function handlePOST(request: Request): Promise<Response> {
     if (!hasPermission(authUser.permissions, "workers_timesheet", "view")) return errorResponse("Нет доступа к табелю рабочих.", 403);
     if (!(["create", "update", "delete"] as const).some(action => hasPermission(authUser.permissions, "workers_timesheet", action))) return errorResponse("Нет права изменять табель рабочих.", 403);
 
-    const payload = await request.json() as { siteId?: unknown; employeeId?: unknown; workDate?: unknown; value?: unknown; note?: unknown; expectedRevision?: unknown; allowRosterRemoval?: unknown };
+    const payload = await readJsonBody(request) as { siteId?: unknown; employeeId?: unknown; workDate?: unknown; value?: unknown; note?: unknown; expectedRevision?: unknown; allowRosterRemoval?: unknown };
     const requestedSiteId = positiveInteger(payload.siteId);
     const employeeId = positiveInteger(payload.employeeId);
     if (!requestedSiteId || !employeeId || !validDate(payload.workDate)) return errorResponse("Некорректная строка табеля.", 400);
@@ -383,8 +384,7 @@ async function handlePOST(request: Request): Promise<Response> {
       return Response.json({ mark });
     });
   } catch (error) {
-    console.error("Timesheet update failed", error);
-    return errorResponse(error instanceof Error ? error.message : "Не удалось сохранить отметку табеля.", 400);
+    return requestErrorResponse(error, "Не удалось сохранить отметку табеля.", "timesheet.update");
   }
 }
 

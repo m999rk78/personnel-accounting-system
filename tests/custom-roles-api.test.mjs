@@ -7,6 +7,9 @@ import { emptyPermissionSet, patchPermissionSet, rolePermissionTemplate } from "
 const sourceUrl = source => `data:text/javascript;base64,${Buffer.from(source).toString("base64")}`;
 const fileUrl = path => new URL(path, import.meta.url).href;
 async function compile(path, replacements) {
+  const securityModules = Object.fromEntries(["requestErrors", "apiErrors", "requestBody"].flatMap(name =>
+    ["./", "../", "../../", "../../../"].map(prefix => [`${prefix}${name}.ts`, fileUrl(`../app/${name}.ts`)])));
+  replacements = { ...securityModules, ...replacements };
   let source = ts.transpileModule(await readFile(new URL(path, import.meta.url), "utf8"), { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext } }).outputText;
   for (const [specifier, target] of Object.entries(replacements)) source = source.replaceAll(JSON.stringify(specifier), JSON.stringify(target));
   return sourceUrl(source);

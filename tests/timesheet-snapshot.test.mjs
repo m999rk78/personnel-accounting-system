@@ -25,6 +25,7 @@ for (const [specifier, target] of Object.entries({
   "../../projectClock": new URL("../app/projectClock.ts", import.meta.url).href,
   "../../employeeDirectoryEligibility": new URL("../app/employeeDirectoryEligibility.ts", import.meta.url).href,
 })) source = source.replaceAll(JSON.stringify(specifier), JSON.stringify(target));
+for (const helper of ["apiErrors", "requestBody", "requestErrors"]) for (const prefix of ["./", "../../"]) source = source.replaceAll(JSON.stringify(`${prefix}${helper}.ts`), JSON.stringify(new URL(`../app/${helper}.ts`, import.meta.url).href));
 const { GET } = await import(moduleUrl(source));
 const actor = { id: 3, fullName: "Тестовый проверяющий", role: "engineer", assignedSiteId: null,
   projectAccess: { mode: "selected", siteIds: [7] }, permissions: rolePermissionTemplate("engineer") };
@@ -189,5 +190,5 @@ test("a failed month read returns an error rather than publishing a partial snap
   finally { console.error = previous; }
   assert.equal(response.status, 500);
   const data = await response.json();
-  assert.equal(data.error, "Injected read failure"); assert.equal(data.entries, undefined); assert.equal(data.employees, undefined);
+  assert.equal(data.error, "Не удалось сформировать табель."); assert.equal(data.code, "INTERNAL_ERROR"); assert.match(data.requestId, /^[0-9a-f-]{36}$/); assert.doesNotMatch(JSON.stringify(data), /Injected read failure/); assert.equal(data.entries, undefined); assert.equal(data.employees, undefined);
 });

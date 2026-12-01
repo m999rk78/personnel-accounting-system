@@ -251,13 +251,14 @@ export function ExcelExportPreviewPage() {
           selected = selectEquipmentTimesheetRange(originalTimesheet.workbook.dates, originalTimesheet.workbook.rows, originalTimesheet.workbook.dayTotals, start, end);
         } else {
           if (originalTimesheet.source?.kind !== "equipment-timesheet") throw new Error("Не удалось определить объект для загрузки другого месяца.");
-          const monthPayloads = await Promise.all(monthKeysInRange(start, end).map(async (month) => {
-            const query = new URLSearchParams({ siteId: String(originalTimesheet.source!.siteId), date: `${month}-01`, month, scope: "project", view: "timesheet", section: "month" });
-            const response = await fetch(`/api/equipment?${query.toString()}`, { cache: "no-store" });
-            const result = await response.json() as EquipmentTimesheetMonthData & { error?: string };
-            if (!response.ok) throw new Error(result.error ?? `Не удалось загрузить табель техники за ${month}.`);
-            return result;
-          }));
+          const requestedMonths = monthKeysInRange(start, end);
+          const query = new URLSearchParams({ siteId: String(originalTimesheet.source.siteId), startMonth: requestedMonths[0], endMonth: requestedMonths.at(-1)!, scope: "project", view: "timesheet", section: "month" });
+          const response = await fetch(`/api/equipment?${query.toString()}`, { cache: "no-store" });
+          const result = await response.json() as { months?: EquipmentTimesheetMonthData[]; error?: string };
+          if (!response.ok) throw new Error(result.error ?? "Не удалось загрузить табель техники за выбранный период.");
+          if (!Array.isArray(result.months) || result.months.length !== requestedMonths.length
+            || result.months.some((month, index) => month.month !== requestedMonths[index])) throw new Error("Получен неполный табель техники за выбранный период.");
+          const monthPayloads = result.months;
           const equipmentIds = originalTimesheet.source.equipmentIds;
           const scopedMonths = equipmentIds ? monthPayloads.map(month => ({
             ...month,

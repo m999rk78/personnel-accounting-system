@@ -1,3 +1,6 @@
+import { requestErrorResponse } from "../../apiErrors.ts";
+import { readJsonBody } from "../../requestBody.ts";
+import { PublicRequestError } from "../../requestErrors.ts";
 import { withAuditTrail } from "../../auditLog";
 import { getDatabase } from "../../../db/client";
 import { assertSameOrigin, getAuthUser } from "../../auth";
@@ -14,9 +17,9 @@ import { canViewPendingReportsFor } from "../../roles";
 const positiveId = (value: unknown) => Number.isSafeInteger(Number(value)) && Number(value) > 0 ? Number(value) : null;
 
 export async function GET(request: Request) {
-  const user = await getAuthUser(request);
-  if (!user) return Response.json({ error: "Войдите в систему." }, { status: 401 });
   try {
+    const user = await getAuthUser(request);
+    if (!user) return Response.json({ error: "Войдите в систему." }, { status: 401 });
     const url = new URL(request.url);
     const scope = url.searchParams.get("scope") ?? "";
     const siteId = positiveId(url.searchParams.get("siteId"));
@@ -29,16 +32,17 @@ export async function GET(request: Request) {
       : { importIds: [], hasImportOrder: false };
     return Response.json({ ids: order.ids, canWrite: access.canWrite, hasSavedOrder: order.hasSavedOrder, ...importOrder }, { headers: { "Cache-Control": "no-store" } });
   } catch (error) {
-    return Response.json({ error: error instanceof Error ? error.message : "Не удалось загрузить порядок строк." }, { status: error instanceof TableOrderAccessError ? error.status : 400 });
+    if (error instanceof TableOrderAccessError) return Response.json({ error: error.message }, { status: error.status });
+    return requestErrorResponse(error, "Не удалось загрузить порядок строк.", "table-order.read");
   }
 }
 
 async function moveRows(request: Request) {
-  const user = await getAuthUser(request);
-  if (!user) return Response.json({ error: "Войдите в систему." }, { status: 401 });
   try {
+    const user = await getAuthUser(request);
+    if (!user) return Response.json({ error: "Войдите в систему." }, { status: 401 });
     assertSameOrigin(request);
-    const input = await request.json();
+    const input = await readJsonBody(request);
     const scope = typeof input.scope === "string" ? input.scope : "";
     const siteId = positiveId(input.siteId);
     const access = rowOrderAccess(user, scope, siteId);
@@ -53,12 +57,13 @@ async function moveRows(request: Request) {
     if (equipmentReportRows) await ensureEquipmentReportSchema(getDatabase());
     if (reportRows && input.action === "remap") {
       if (!mayOrderDrafts) return Response.json({ error: "Нет доступа к порядку строк черновика." }, { status: 403 });
-      if (!input.aliases || typeof input.aliases !== "object" || Array.isArray(input.aliases) || Object.keys(input.aliases).length > 40000) throw new Error("Некорректное сопоставление строк.");
+      if (!input.aliases || typeof input.aliases !== "object" || Array.isArray(input.aliases) || Object.keys(input.aliases).length > 40000 || Object.values(input.aliases).some(value => typeof value !== "string")) throw new PublicRequestError("Некорректное сопоставление строк.");
+      const aliases = input.aliases as Record<string, string>;
       await ensureTableOrderSchema();
       const ids = await getDatabase().transaction(async db => {
         const saved = await db.prepare("SELECT row_ids AS ids FROM table_row_orders WHERE id = ? FOR UPDATE").bind(access.key).first<{ ids: string[] }>();
         const available = await canonicalRowIds(scope, siteId, db, user) as string[];
-        const ids = remapReportOrder(saved?.ids ?? [], input.aliases, new Set(available));
+        const ids = remapReportOrder(saved?.ids ?? [], aliases, new Set(available));
         if (saved) await db.prepare("UPDATE table_row_orders SET row_ids = ?::jsonb, updated_at = CURRENT_TIMESTAMP WHERE id = ?").bind(JSON.stringify(ids), access.key).run();
         const drafts = ids.filter(isUnsavedReportOrderId);
         return reconcileRowOrder([...available, ...drafts], ids);
@@ -69,19 +74,19 @@ async function moveRows(request: Request) {
     const stringIds = reportRows || workTypes;
     const validId = reportRows ? isReportOrderId : workTypes ? isWorkTypesOrderId : (id: unknown) => Boolean(positiveId(id));
     const limit = reportRows ? 40000 : workTypes ? 100000 : 5000;
-    if (!Array.isArray(input.movingIds) || !input.movingIds.length || input.movingIds.length > limit || input.movingIds.some((id: unknown) => !validId(id))) throw new Error("Выберите строки для переноса.");
+    if (!Array.isArray(input.movingIds) || !input.movingIds.length || input.movingIds.length > limit || input.movingIds.some((id: unknown) => !validId(id))) throw new PublicRequestError("Выберите строки для переноса.");
     const movingIds: RowOrderId[] = stringIds ? input.movingIds : input.movingIds.map(Number);
-    if (new Set(movingIds).size !== movingIds.length) throw new Error("Выбранные строки повторяются.");
-    if (!["start", "end", "before", "after"].includes(input.placement)) throw new Error("Выберите место переноса.");
-    const move: RowMove = { movingIds, placement: input.placement, targetId: stringIds ? input.targetId : positiveId(input.targetId) ?? undefined };
-    if ((move.placement === "before" || move.placement === "after") && !validId(move.targetId)) throw new Error("Выберите строку назначения.");
+    if (new Set(movingIds).size !== movingIds.length) throw new PublicRequestError("Выбранные строки повторяются.");
+    if (typeof input.placement !== "string" || !["start", "end", "before", "after"].includes(input.placement)) throw new PublicRequestError("Выберите место переноса.");
+    const move: RowMove = { movingIds, placement: input.placement as RowMove["placement"], targetId: stringIds ? typeof input.targetId === "string" ? input.targetId : undefined : positiveId(input.targetId) ?? undefined };
+    if ((move.placement === "before" || move.placement === "after") && !validId(move.targetId)) throw new PublicRequestError("Выберите строку назначения.");
     if (input.displayedIds !== undefined) {
-      if (!Array.isArray(input.displayedIds) || !input.displayedIds.length || input.displayedIds.length > limit || input.displayedIds.some((id: unknown) => !validId(id))) throw new Error("Некорректный видимый порядок строк.");
+      if (!Array.isArray(input.displayedIds) || !input.displayedIds.length || input.displayedIds.length > limit || input.displayedIds.some((id: unknown) => !validId(id))) throw new PublicRequestError("Некорректный видимый порядок строк.");
       move.displayedIds = stringIds ? input.displayedIds : input.displayedIds.map(Number);
-      if (new Set(move.displayedIds).size !== move.displayedIds!.length) throw new Error("Видимый порядок содержит повторяющиеся строки.");
+      if (new Set(move.displayedIds).size !== move.displayedIds!.length) throw new PublicRequestError("Видимый порядок содержит повторяющиеся строки.");
     }
     if (input.displayedIdsOnlyIfUnsaved !== undefined && (input.displayedIdsOnlyIfUnsaved !== true || scope !== "project-personnel" || !move.displayedIds)) {
-      throw new Error("Условный видимый порядок доступен только для первого переноса строк табеля рабочих.");
+      throw new PublicRequestError("Условный видимый порядок доступен только для первого переноса строк табеля рабочих.");
     }
     await ensureTableOrderSchema();
     const ids = await getDatabase().transaction(async (db) => {
@@ -100,7 +105,7 @@ async function moveRows(request: Request) {
         ? { ...move, displayedIds: undefined }
         : move;
       const allowed = new Set(available);
-      if (movingIds.some((id) => !allowed.has(id)) || effectiveMove.displayedIds?.some((id) => !allowed.has(id)) || (move.targetId && !allowed.has(move.targetId))) throw new Error("Состав таблицы изменился. Обновите страницу и повторите перенос.");
+      if (movingIds.some((id) => !allowed.has(id)) || effectiveMove.displayedIds?.some((id) => !allowed.has(id)) || (move.targetId && !allowed.has(move.targetId))) throw new PublicRequestError("Состав таблицы изменился. Обновите страницу и повторите перенос.");
       const current = reconcileRowOrder(available, saved?.ids ?? []);
       const ordered = reportRows ? moveReportRows(current as string[], effectiveMove as RowMove<string>) : moveRowBlock(current, effectiveMove);
       await db.prepare("UPDATE table_row_orders SET row_ids = ?::jsonb, updated_at = CURRENT_TIMESTAMP WHERE id = ?").bind(JSON.stringify(ordered), access.key).run();
@@ -108,7 +113,8 @@ async function moveRows(request: Request) {
     });
     return Response.json({ ids });
   } catch (error) {
-    return Response.json({ error: error instanceof Error ? error.message : "Не удалось сохранить порядок строк." }, { status: error instanceof TableOrderAccessError ? error.status : 400 });
+    if (error instanceof TableOrderAccessError) return Response.json({ error: error.message }, { status: error.status });
+    return requestErrorResponse(error, "Не удалось сохранить порядок строк.", "table-order.update");
   }
 }
 

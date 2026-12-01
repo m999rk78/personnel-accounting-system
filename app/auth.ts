@@ -5,6 +5,9 @@ import type { PermissionSet } from "./permissionModel";
 import { isUserRole, type ProjectAccess, type UserRole } from "./roles";
 import { ensureUserProjectAccessSchema, loadUserProjectAccess } from "./projectAccessServer";
 import { ensureCustomRolesSchema, loadCustomRole } from "./customRolesServer";
+import { PublicRequestError } from "./requestErrors.ts";
+import { logServerError, requestErrorResponse } from "./apiErrors.ts";
+import { readRequestText } from "./requestBody.ts";
 
 export type AuthUser = {
   id: number;
@@ -25,7 +28,9 @@ const SESSION_COOKIE = "personnel_session";
 const PASSWORD_ITERATIONS = 600_000;
 const SESSION_DAYS = 30;
 const INVITATION_HOURS = 72;
+const AUTH_BODY_BYTES = 8 * 1024;
 const encoder = new TextEncoder();
+type AuthWriter = Pick<ReturnType<typeof getDatabase>, "prepare">;
 
 function database() {
   return getDatabase();
@@ -125,14 +130,66 @@ export function ensureAuthSchema() {
   return globals.personnelAuthSchemaPromise;
 }
 
-export async function loginAttemptKey(request: Request, email: string) {
-  const address = request.headers.get("cf-connecting-ip") ?? request.headers.get("x-forwarded-for")?.split(",")[0]?.trim() ?? "local";
-  return sha256(`${email}\u0000${address}`);
+export async function loginAttemptKey(_request: Request, email: string) {
+  // Request headers cannot establish a trustworthy client IP. The account
+  // budget must remain the same across proxies, addresses and application nodes.
+  return sha256(`auth-account\u0000${email.trim().toLocaleLowerCase()}`);
+}
+
+export type AuthAttempt = { accountId: number };
+
+/** Reserve before PBKDF2; all instances share the same PostgreSQL budget. */
+export async function reserveAuthAttempt(request: Request, subject: string): Promise<AuthAttempt | null> {
+  const accountKey = await loginAttemptKey(request, subject);
+  const globalKey = await sha256("auth-verification-global");
+  return database().transaction(async transaction => {
+    await transaction.prepare("SELECT pg_advisory_xact_lock(hashtext(?))").bind("auth-attempt-reservation").first();
+    await transaction.prepare("DELETE FROM login_attempts WHERE created_at <= DATETIME('now', '-15 minutes')").run();
+    const account = await transaction.prepare("SELECT COUNT(*) AS count FROM login_attempts WHERE attempt_key = ? AND created_at > DATETIME('now', '-15 minutes')")
+      .bind(accountKey).first<{ count: number }>();
+    const global = await transaction.prepare("SELECT COUNT(*) AS count FROM login_attempts WHERE attempt_key = ? AND created_at > DATETIME('now', '-1 minute')")
+      .bind(globalKey).first<{ count: number }>();
+    if (Number(account?.count ?? 0) >= 5 || Number(global?.count ?? 0) >= 120) return null;
+    const ids: number[] = [];
+    for (const key of [accountKey, globalKey]) {
+      const result = await transaction.prepare("INSERT INTO login_attempts (attempt_key) VALUES (?)").bind(key).run();
+      const id = result.meta.last_row_id;
+      if (id === null) throw new Error("Missing authentication reservation identity.");
+      ids.push(id);
+    }
+    return { accountId: ids[0] };
+  });
+}
+
+/** Success releases its account slot, never concurrent failures or the CPU budget. */
+export async function releaseAuthAttempt(attempt: AuthAttempt, writer: AuthWriter = database()) {
+  await writer.prepare("DELETE FROM login_attempts WHERE id = ?").bind(attempt.accountId).run();
+}
+
+export function authLimitResponse() {
+  return Response.json({ error: "Слишком много попыток. Повторите через 15 минут.", code: "AUTH_RATE_LIMIT" }, {
+    status: 429, headers: { "Retry-After": "900", "Cache-Control": "no-store" },
+  });
+}
+
+export function authErrorResponse(error: unknown, fallback: string, operation: string) {
+  return requestErrorResponse(error, fallback, operation);
+}
+
+export async function readAuthBody(request: Request): Promise<Record<string, unknown>> {
+  const contentType = request.headers.get("content-type")?.split(";", 1)[0].trim().toLowerCase();
+  if (contentType !== "application/json") throw new PublicRequestError("Запрос должен содержать JSON.", 415, "INVALID_CONTENT_TYPE");
+  const text = await readRequestText(request, AUTH_BODY_BYTES, () => new PublicRequestError("Слишком большой запрос авторизации.", 413, "AUTH_BODY_TOO_LARGE"));
+  let body: unknown;
+  try { body = JSON.parse(text); }
+  catch { throw new PublicRequestError("Некорректный формат запроса."); }
+  if (!body || typeof body !== "object" || Array.isArray(body)) throw new PublicRequestError("Некорректный формат запроса.");
+  return body as Record<string, unknown>;
 }
 
 export function validatePassword(password: string) {
-  if (password.length < 10) throw new Error("Пароль должен содержать не менее 10 символов.");
-  if (password.length > 128) throw new Error("Пароль не должен быть длиннее 128 символов.");
+  if (typeof password !== "string" || password.length < 10) throw new PublicRequestError("Пароль должен содержать не менее 10 символов.");
+  if (password.length > 128) throw new PublicRequestError("Пароль не должен быть длиннее 128 символов.");
 }
 
 export async function hashPassword(password: string) {
@@ -144,10 +201,23 @@ export async function hashPassword(password: string) {
 }
 
 export async function verifyPassword(password: string, hash: string, salt: string, iterations: number) {
-  if (!password || !hash || !salt || !iterations) return false;
+  if (typeof password !== "string" || !password || password.length > 128 || !hash || !salt || !Number.isInteger(iterations) || iterations < 1 || iterations > PASSWORD_ITERATIONS) return false;
   const material = await crypto.subtle.importKey("raw", encoder.encode(password), "PBKDF2", false, ["deriveBits"]);
   const bits = await crypto.subtle.deriveBits({ name: "PBKDF2", hash: "SHA-256", salt: base64ToBytes(salt), iterations }, material, 256);
   return safeEqual(bytesToBase64(new Uint8Array(bits)), hash);
+}
+
+/** Spend the same password-work budget for unknown or unactivated accounts. */
+export async function verifyLoginPassword(password: string, credentials: {
+  passwordHash: string | null; passwordSalt: string | null; passwordIterations: number | null;
+} | null) {
+  const available = Boolean(credentials?.passwordHash && credentials.passwordSalt && credentials.passwordIterations);
+  // These constants are deliberately not usable credentials for any account.
+  const valid = await verifyPassword(password,
+    available ? credentials!.passwordHash! : "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+    available ? credentials!.passwordSalt! : "AAAAAAAAAAAAAAAAAAAAAA==",
+    available ? credentials!.passwordIterations! : PASSWORD_ITERATIONS);
+  return available && valid;
 }
 
 function cookieValue(request: Request, name: string) {
@@ -155,7 +225,12 @@ function cookieValue(request: Request, name: string) {
   for (const item of cookies.split(";")) {
     const separator = item.indexOf("=");
     if (separator < 0) continue;
-    if (item.slice(0, separator).trim() === name) return decodeURIComponent(item.slice(separator + 1).trim());
+    if (item.slice(0, separator).trim() === name) {
+      try {
+        const value = decodeURIComponent(item.slice(separator + 1).trim());
+        return value.length <= 512 ? value : null;
+      } catch { return null; }
+    }
   }
   return null;
 }
@@ -181,14 +256,16 @@ export async function getAuthUser(request: Request): Promise<AuthUser | null> {
 }
 
 function sessionCookie(token: string, request: Request) {
-  const secure = new URL(request.url).protocol === "https:" ? "; Secure" : "";
+  // TLS terminates at the production proxy; never trust forwarded headers to
+  // decide whether a production credential may travel over clear-text HTTP.
+  const secure = process.env.NODE_ENV === "production" || new URL(request.url).protocol === "https:" ? "; Secure" : "";
   return `${SESSION_COOKIE}=${encodeURIComponent(token)}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${SESSION_DAYS * 86400}${secure}`;
 }
 
-export async function createSession(userId: number, request: Request) {
+export async function createSession(userId: number, request: Request, writer: AuthWriter = database()) {
   const token = randomToken();
   const tokenHash = await sha256(token);
-  await database().prepare("INSERT INTO user_sessions (user_id, token_hash, expires_at) VALUES (?, ?, DATETIME('now', ?))")
+  await writer.prepare("INSERT INTO user_sessions (user_id, token_hash, expires_at) VALUES (?, ?, DATETIME('now', ?))")
     .bind(userId, tokenHash, `+${SESSION_DAYS} days`).run();
   return sessionCookie(token, request);
 }
@@ -211,7 +288,7 @@ export async function revokeSession(request: Request) {
 }
 
 export function clearSessionCookie(request: Request) {
-  const secure = new URL(request.url).protocol === "https:" ? "; Secure" : "";
+  const secure = process.env.NODE_ENV === "production" || new URL(request.url).protocol === "https:" ? "; Secure" : "";
   return `${SESSION_COOKIE}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0${secure}`;
 }
 
@@ -219,11 +296,13 @@ export async function createInvitation(userId: number, request: Request) {
   await ensureAuthSchema();
   const token = randomToken();
   const tokenHash = await sha256(token);
-  await database().batch([
-    database().prepare("UPDATE user_invitations SET used_at = CURRENT_TIMESTAMP WHERE user_id = ? AND used_at IS NULL").bind(userId),
-    database().prepare("INSERT INTO user_invitations (user_id, token_hash, expires_at) VALUES (?, ?, DATETIME('now', ?))").bind(userId, tokenHash, `+${INVITATION_HOURS} hours`),
-    database().prepare("UPDATE app_users SET invited_at = CURRENT_TIMESTAMP WHERE id = ?").bind(userId),
-  ]);
+  await database().transaction(async transaction => {
+    const user = await transaction.prepare("SELECT id FROM app_users WHERE id = ? AND active = 1 FOR UPDATE").bind(userId).first();
+    if (!user) throw new PublicRequestError("Пользователь не найден.", 404, "USER_NOT_FOUND");
+    await transaction.prepare("UPDATE user_invitations SET used_at = CURRENT_TIMESTAMP WHERE user_id = ? AND used_at IS NULL").bind(userId).run();
+    await transaction.prepare("INSERT INTO user_invitations (user_id, token_hash, expires_at) VALUES (?, ?, DATETIME('now', ?))").bind(userId, tokenHash, `+${INVITATION_HOURS} hours`).run();
+    await transaction.prepare("UPDATE app_users SET invited_at = CURRENT_TIMESTAMP WHERE id = ?").bind(userId).run();
+  });
   const configuredOrigin = process.env.PUBLIC_APP_ORIGIN?.trim();
   const applicationOrigin = configuredOrigin ? new URL(configuredOrigin).origin : new URL(request.url).origin;
   return `${applicationOrigin}/invite?token=${encodeURIComponent(token)}`;
@@ -231,7 +310,7 @@ export async function createInvitation(userId: number, request: Request) {
 
 export async function invitationUser(token: string) {
   await ensureAuthSchema();
-  if (!token) return null;
+  if (!token || token.length > 256) return null;
   return database().prepare(`SELECT u.id, u.full_name AS fullName, u.email
     FROM user_invitations i JOIN app_users u ON u.id = i.user_id
     WHERE i.token_hash = ? AND i.used_at IS NULL AND i.expires_at > CURRENT_TIMESTAMP AND u.active = 1`)
@@ -240,16 +319,28 @@ export async function invitationUser(token: string) {
 
 export async function acceptInvitation(token: string, password: string, request: Request) {
   const invitedUser = await invitationUser(token);
-  if (!invitedUser) throw new Error("Ссылка приглашения недействительна или уже истекла.");
+  if (!invitedUser) throw new PublicRequestError("Ссылка приглашения недействительна или уже истекла.", 400, "INVALID_INVITATION");
+  validatePassword(password);
+  const attempt = await reserveAuthAttempt(request, `invitation:${token}`);
+  if (!attempt) throw new PublicRequestError("Слишком много попыток. Повторите через 15 минут.", 429, "AUTH_RATE_LIMIT");
   const passwordData = await hashPassword(password);
   const tokenHash = await sha256(token);
-  await database().batch([
-    database().prepare("UPDATE app_users SET password_hash = ?, password_salt = ?, password_iterations = ?, activated_at = CURRENT_TIMESTAMP WHERE id = ?")
-      .bind(passwordData.hash, passwordData.salt, passwordData.iterations, invitedUser.id),
-    database().prepare("UPDATE user_invitations SET used_at = CURRENT_TIMESTAMP WHERE token_hash = ? AND used_at IS NULL").bind(tokenHash),
-    database().prepare("UPDATE user_sessions SET revoked_at = CURRENT_TIMESTAMP WHERE user_id = ? AND revoked_at IS NULL").bind(invitedUser.id),
-  ]);
-  return { user: invitedUser, cookie: await createSession(invitedUser.id, request) };
+  return database().transaction(async transaction => {
+    const user = await transaction.prepare("SELECT id, full_name AS fullName, email FROM app_users WHERE id = ? AND active = 1 FOR UPDATE")
+      .bind(invitedUser.id).first<typeof invitedUser>();
+    if (!user) throw new PublicRequestError("Ссылка приглашения недействительна или уже истекла.", 400, "INVALID_INVITATION");
+    const consumed = await transaction.prepare(`UPDATE user_invitations SET used_at = CURRENT_TIMESTAMP
+      WHERE token_hash = ? AND user_id = ? AND used_at IS NULL AND expires_at > CURRENT_TIMESTAMP`)
+      .bind(tokenHash, user.id).run();
+    if (consumed.meta.changes !== 1) throw new PublicRequestError("Ссылка приглашения недействительна или уже истекла.", 400, "INVALID_INVITATION");
+    await transaction.prepare("UPDATE user_invitations SET used_at = CURRENT_TIMESTAMP WHERE user_id = ? AND used_at IS NULL").bind(user.id).run();
+    await transaction.prepare("UPDATE app_users SET password_hash = ?, password_salt = ?, password_iterations = ?, activated_at = CURRENT_TIMESTAMP WHERE id = ?")
+      .bind(passwordData.hash, passwordData.salt, passwordData.iterations, user.id).run();
+    await transaction.prepare("UPDATE user_sessions SET revoked_at = CURRENT_TIMESTAMP WHERE user_id = ? AND revoked_at IS NULL").bind(user.id).run();
+    const cookie = await createSession(user.id, request, transaction);
+    await releaseAuthAttempt(attempt, transaction);
+    return { user, cookie };
+  });
 }
 
 export async function sendInvitationEmail(input: { to: string; fullName: string; invitationUrl: string; userId: number }) {
@@ -320,14 +411,21 @@ export async function sendInvitationEmail(input: { to: string; fullName: string;
     if (!response.ok) console.error("Invitation email provider error", { provider, status: response.status });
     return response.ok ? { sent: true as const } : { sent: false as const, reason: "email-provider-error" as const };
   } catch (error) {
-    console.error("Invitation email delivery failed", { provider, error: error instanceof Error ? error.message : "Unknown error" });
+    logServerError("auth.invitation-email", error);
     return { sent: false as const, reason: "email-provider-error" as const };
   }
 }
 
 export function assertSameOrigin(request: Request) {
   const origin = request.headers.get("origin");
-  if (!origin) return;
+  const foreignRequest = () => new PublicRequestError("Запрос с другого сайта отклонён.", 403, "INVALID_ORIGIN");
+  // Non-browser clients may omit Origin. Browsers supply Fetch Metadata even
+  // for requests with a stripped Origin; never admit a cross-site fallback.
+  if (!origin) {
+    const fetchSite = request.headers.get("sec-fetch-site");
+    if (fetchSite === "cross-site" || fetchSite === "same-site") throw foreignRequest();
+    return;
+  }
   const allowedOrigins = new Set([new URL(request.url).origin]);
   for (const configuredOrigin of (process.env.APP_ORIGIN ?? "").split(/[,;\s]+/)) {
     const value = configuredOrigin.trim();
@@ -337,7 +435,7 @@ export function assertSameOrigin(request: Request) {
   try {
     requestOrigin = new URL(origin).origin;
   } catch {
-    throw new Error("Запрос с другого сайта отклонён.");
+    throw foreignRequest();
   }
-  if (!allowedOrigins.has(requestOrigin)) throw new Error("Запрос с другого сайта отклонён.");
+  if (!allowedOrigins.has(requestOrigin)) throw foreignRequest();
 }

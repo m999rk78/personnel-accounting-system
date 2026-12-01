@@ -1,3 +1,6 @@
+import { requestErrorResponse } from "../../apiErrors.ts";
+import { readJsonBody } from "../../requestBody.ts";
+import { PublicRequestError } from "../../requestErrors.ts";
 import { getDatabase } from "../../../db/client";
 import { withAuditTrail } from "../../auditLog";
 import { assertSameOrigin, getAuthUser } from "../../auth";
@@ -31,7 +34,7 @@ export async function GET(request: Request) {
       .bind(...(scoped ? [allowedIds, allowedIds] : [])).all<{ id: number; fullName: string; email: string; role: UserRole; assignedSiteId: number | null; assignedSiteName: string | null; customRoleId?: number | null }>();
     const users = await Promise.all(result.results.filter(user => isUserRole(user.role)).map(async user => {
       const customRole = user.customRoleId ? await loadCustomRole(user.customRoleId) : null;
-      if (user.customRoleId && (!customRole || customRole.baseRole !== user.role)) throw new Error("Пользовательская роль недоступна. Обновите список ролей.");
+      if (user.customRoleId && (!customRole || customRole.baseRole !== user.role)) throw new PublicRequestError("Пользовательская роль недоступна. Обновите список ролей.");
       const settings = await loadUserProjectAccess(user);
       const permissions = await loadEffectivePermissions(user.id, user.role, settings.projectAccess, getDatabase(), customRole, settings.canViewPendingReports);
       return visibleUserProjectAccess({ ...user, customRoleId: customRole?.id ?? null, customRoleName: customRole?.name ?? null,
@@ -42,8 +45,7 @@ export async function GET(request: Request) {
       .bind(...(scoped ? [allowedIds] : [])).all<{ id: number; name: string }>();
     return Response.json({ users, sites: sites.results, canManage: hasPermission(authUser.permissions, "access_rights", "update"), currentUserId: authUser.id });
   } catch (error) {
-    console.error("Access rights request failed", error);
-    return errorResponse(error instanceof Error ? error.message : "Не удалось загрузить права доступа.", 500);
+    return requestErrorResponse(error, "Не удалось загрузить права доступа.", "access-rights.read");
   }
 }
 
@@ -53,7 +55,7 @@ async function handlePOST(request: Request) {
     const authUser = await getAuthUser(request);
     if (!authUser) return errorResponse("Требуется авторизация.", 401);
     if (!hasPermission(authUser.permissions, "access_rights", "view") || !hasPermission(authUser.permissions, "access_rights", "update")) return errorResponse("Недостаточно прав для изменения настроек доступа.", 403);
-    const payload = await request.json() as { userId?: unknown; reset?: unknown; permissions?: unknown; projectAccess?: unknown; canViewPendingReports?: unknown };
+    const payload = await readJsonBody(request) as { userId?: unknown; reset?: unknown; permissions?: unknown; projectAccess?: unknown; canViewPendingReports?: unknown };
     const userId = positiveInteger(payload.userId);
     if (!userId) return errorResponse("Не выбран пользователь.", 400);
     if (payload.reset !== true && payload.permissions === undefined && payload.projectAccess === undefined && payload.canViewPendingReports === undefined) return errorResponse("Не переданы изменения доступа.", 400);
@@ -64,13 +66,13 @@ async function handlePOST(request: Request) {
     const result = await getDatabase().transaction(async db => {
       const target = await db.prepare(`SELECT id, CASE WHEN role = 'office' THEN 'superadmin' WHEN role = 'admin' THEN 'engineer' ELSE role END AS role,
         assigned_site_id AS assignedSiteId, custom_role_id AS customRoleId FROM app_users WHERE id = ? AND active = 1 FOR UPDATE`).bind(userId).first<{ id: number; role: UserRole; assignedSiteId: number | null; customRoleId?: number | null }>();
-      if (!target || !isUserRole(target.role)) throw new Error("Пользователь не найден.");
+      if (!target || !isUserRole(target.role)) throw new PublicRequestError("Пользователь не найден.");
       const customRole = target.customRoleId ? await loadCustomRole(target.customRoleId, db) : null;
-      if (target.customRoleId && (!customRole || customRole.baseRole !== target.role)) throw new Error("Пользовательская роль недоступна.");
+      if (target.customRoleId && (!customRole || customRole.baseRole !== target.role)) throw new PublicRequestError("Пользовательская роль недоступна.");
       const previousSettings = await loadUserProjectAccess(target, db);
       const requestedAccess = payload.projectAccess === undefined ? previousSettings.projectAccess : normalizeProjectAccess(payload.projectAccess);
       if (!canManageUserProjectAccess(authUser, previousSettings.projectAccess) || !canManageUserProjectAccess(authUser, requestedAccess)) {
-        throw Object.assign(new Error("Нельзя изменять доступ пользователя за пределами ваших проектов."), { status: 403 });
+        throw new PublicRequestError("Нельзя изменять доступ пользователя за пределами ваших проектов.", 403, "FORBIDDEN");
       }
       const settings = payload.projectAccess !== undefined || payload.canViewPendingReports !== undefined
         ? await saveUserProjectAccess(userId, { projectAccess: payload.projectAccess, canViewPendingReports: payload.canViewPendingReports }, authUser.id, db)
@@ -79,17 +81,16 @@ async function handlePOST(request: Request) {
         await resetUserPermissions(userId, db);
       } else if (payload.permissions !== undefined) {
         const permissions = limitPermissionsToRole(target.role, normalizePermissionSet(payload.permissions as Partial<PermissionSet>), settings.projectAccess);
-        if (userId === authUser.id && (!permissions.access_rights.view || !permissions.access_rights.update)) throw new Error("Нельзя отключить себе просмотр и изменение прав доступа.");
+        if (userId === authUser.id && (!permissions.access_rights.view || !permissions.access_rights.update)) throw new PublicRequestError("Нельзя отключить себе просмотр и изменение прав доступа.");
         await saveUserPermissions(userId, permissions, authUser.id, db);
       }
       const effective = await loadEffectivePermissions(userId, target.role, settings.projectAccess, db, customRole, settings.canViewPendingReports);
-      if (userId === authUser.id && (!effective.permissions.access_rights.view || !effective.permissions.access_rights.update)) throw new Error("Нельзя отключить себе просмотр и изменение прав доступа.");
+      if (userId === authUser.id && (!effective.permissions.access_rights.view || !effective.permissions.access_rights.update)) throw new PublicRequestError("Нельзя отключить себе просмотр и изменение прав доступа.");
       return { permissions: effective.permissions, customized: effective.permissionsCustomized, ...settings };
     });
     return Response.json(result);
   } catch (error) {
-    console.error("Access rights update failed", error);
-    return errorResponse(error instanceof Error ? error.message : "Не удалось сохранить права доступа.", error && typeof error === "object" && "status" in error && error.status === 403 ? 403 : 400);
+    return requestErrorResponse(error, "Не удалось сохранить права доступа.", "access-rights.update");
   }
 }
 export async function POST(request: Request) { return withAuditTrail(request, handlePOST); }

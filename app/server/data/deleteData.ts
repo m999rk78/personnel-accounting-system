@@ -1,3 +1,5 @@
+import { readJsonBody } from "../../requestBody.ts";
+import { PublicRequestError } from "../../requestErrors.ts";
 import { assertSameOrigin, getAuthUser } from "../../auth";
 import { hasRestrictedProjectAccess, accessibleProjectIds, canAccessProject } from "../../roles";
 import { projectEntitiesAllowed } from "../../projectScopedData";
@@ -27,14 +29,14 @@ export async function handleDELETE(request: Request) {
     }
     if (!entity) {
       const body = request.headers.get("content-type")?.includes("application/json")
-        ? await request.json() as { ids?: unknown[] }
+        ? await readJsonBody(request) as { ids?: unknown[] }
         : null;
       const ids = [...new Set((body?.ids ?? [url.searchParams.get("id")]).map(asPositiveInteger).filter((id): id is number => id !== null))];
-      if (!ids.length) throw new Error("Не указаны строки для удаления.");
-      if (ids.length > 5_000) throw new Error("За один раз можно удалить не более 5000 строк.");
+      if (!ids.length) throw new PublicRequestError("Не указаны строки для удаления.");
+      if (ids.length > 5_000) throw new PublicRequestError("За один раз можно удалить не более 5000 строк.");
       const result = await env.DB.transaction(async (db) => {
         const entries = await existingPlacementEntriesStatement(db, ids, true).all<ExistingPlacementEntry>();
-        if (entries.results.length !== ids.length) throw new Error("Одна или несколько строк не найдены.");
+        if (entries.results.length !== ids.length) throw new PublicRequestError("Одна или несколько строк не найдены.");
         assertPlacementOwnership(authUser, entries.results, "delete");
         await lockPlacementHours(db, [], entries.results);
         const deletion = await db.prepare(`UPDATE placement_entries
@@ -48,11 +50,11 @@ export async function handleDELETE(request: Request) {
     }
     if (entity === "employee") {
       const body = request.headers.get("content-type")?.includes("application/json")
-        ? await request.json() as { ids?: unknown[] }
+        ? await readJsonBody(request) as { ids?: unknown[] }
         : null;
       const ids = [...new Set((body?.ids ?? [url.searchParams.get("id")]).map(asPositiveInteger).filter((value): value is number => value !== null))];
-      if (!ids.length) throw new Error("Выберите хотя бы одного сотрудника.");
-      if (ids.length > 5_000) throw new Error("За один раз можно удалить не более 5000 сотрудников.");
+      if (!ids.length) throw new PublicRequestError("Выберите хотя бы одного сотрудника.");
+      if (ids.length > 5_000) throw new PublicRequestError("За один раз можно удалить не более 5000 сотрудников.");
       if (!await projectEntitiesAllowed(env.DB, authUser, "employee", ids, true)) return forbidden();
       return await env.DB.transaction(async db => {
         if (hasRestrictedProjectAccess(authUser)) {
@@ -64,7 +66,7 @@ export async function handleDELETE(request: Request) {
         if (employees.length !== ids.length) {
           const existingIds = new Set(employees.map((employee) => employee.id));
           const missingCount = ids.filter((id) => !existingIds.has(id)).length;
-          throw new Error(`${missingCount === 1 ? "Один сотрудник уже удалён" : `Сотрудники уже удалены (${missingCount})`}. Таблица обновлена — выберите строки заново.`);
+          throw new PublicRequestError(`${missingCount === 1 ? "Один сотрудник уже удалён" : `Сотрудники уже удалены (${missingCount})`}. Таблица обновлена — выберите строки заново.`);
         }
         const results = await db.batch([
           db.prepare("UPDATE employee_project_assignments SET active = 0, end_date = COALESCE(end_date, DATE('now')) WHERE employee_id = ANY(?) AND active = 1").bind(ids),
@@ -75,38 +77,38 @@ export async function handleDELETE(request: Request) {
       });
     }
     const id = asPositiveInteger(url.searchParams.get("id"));
-    if (!id) throw new Error("Не указана строка для удаления.");
+    if (!id) throw new PublicRequestError("Не указана строка для удаления.");
     if (url.searchParams.get("entity") === "user") {
-      if (id === authUser.id) throw new Error("Нельзя удалить собственную учётную запись.");
+      if (id === authUser.id) throw new PublicRequestError("Нельзя удалить собственную учётную запись.");
       return await env.DB.transaction(async db => {
         // Role replacement and deletion must protect the same last-admin count.
         await db.prepare("SELECT pg_advisory_xact_lock(hashtext(?))").bind("user-role-management").first();
         const deletingUser = await db.prepare("SELECT role FROM app_users WHERE id = ? AND active = 1 FOR UPDATE").bind(id).first<{ role: string }>();
-        if (!deletingUser) throw new Error("Пользователь не найден.");
+        if (!deletingUser) throw new PublicRequestError("Пользователь не найден.");
         if (deletingUser.role === "superadmin" || deletingUser.role === "office") {
           const adminCount = await db.prepare("SELECT COUNT(*) AS count FROM app_users WHERE role IN ('superadmin', 'office') AND active = 1").first<{ count: number }>();
-          if (Number(adminCount?.count ?? 0) <= 1) throw new Error("Нельзя удалить последнего администратора.");
+          if (Number(adminCount?.count ?? 0) <= 1) throw new PublicRequestError("Нельзя удалить последнего администратора.");
         }
         const results = await db.batch([
           db.prepare("UPDATE app_users SET active = 0 WHERE id = ? AND active = 1").bind(id),
           db.prepare("UPDATE user_sessions SET revoked_at = CURRENT_TIMESTAMP WHERE user_id = ? AND revoked_at IS NULL").bind(id),
           db.prepare("UPDATE user_invitations SET used_at = CURRENT_TIMESTAMP WHERE user_id = ? AND used_at IS NULL").bind(id),
         ]);
-        if (!results[0].meta.changes) throw new Error("Пользователь не найден.");
+        if (!results[0].meta.changes) throw new PublicRequestError("Пользователь не найден.");
         return Response.json({ ok: true });
       });
     }
     if (url.searchParams.get("entity") === "employee-assignment") {
       const siteId = asPositiveInteger(url.searchParams.get("siteId"));
-      if (!siteId) throw new Error("Не указан проект сотрудника.");
+      if (!siteId) throw new PublicRequestError("Не указан проект сотрудника.");
       if (!canAccessProject(authUser, siteId)) return forbidden();
       return await env.DB.transaction(async db => {
         const employee = await db.prepare("SELECT id FROM employees WHERE id = ? AND active = 1 FOR UPDATE").bind(id).first();
-        if (!employee) throw new Error("Сотрудник не относится к проекту.");
+        if (!employee) throw new PublicRequestError("Сотрудник не относится к проекту.");
         const result = await db.prepare(`UPDATE employee_project_assignments SET active = 0,
           end_date = COALESCE(end_date, (CURRENT_TIMESTAMP AT TIME ZONE 'Europe/Moscow')::date)
           WHERE employee_id = ? AND site_id = ? AND active = 1`).bind(id, siteId).run();
-        if (!result.meta.changes) throw new Error("Сотрудник не относится к проекту.");
+        if (!result.meta.changes) throw new PublicRequestError("Сотрудник не относится к проекту.");
         await db.prepare(`UPDATE employees SET
           site_id = (SELECT MIN(site_id) FROM employee_project_assignments WHERE employee_id = ? AND active = 1),
           availability_status = CASE
@@ -132,40 +134,40 @@ export async function handleDELETE(request: Request) {
         env.DB.prepare("SELECT id FROM timesheet_marks WHERE site_id = ? LIMIT 1").bind(id),
       ]);
       const count = Number((activeSites.results[0] as { count?: number } | undefined)?.count ?? 0);
-      if (count <= 1) throw new Error("Нельзя удалить единственный активный проект.");
+      if (count <= 1) throw new PublicRequestError("Нельзя удалить единственный активный проект.");
       if (employees.results.length || users.results.length || entries.results.length || marks.results.length) {
-        throw new Error("Проект используется сотрудниками, пользователями, отчётами или табелями. Сначала перенесите связанные данные.");
+        throw new PublicRequestError("Проект используется сотрудниками, пользователями, отчётами или табелями. Сначала перенесите связанные данные.");
       }
       const result = await env.DB.prepare("UPDATE sites SET active = 0 WHERE id = ? AND active = 1").bind(id).run();
-      if (!result.meta.changes) throw new Error("Проект не найден.");
+      if (!result.meta.changes) throw new PublicRequestError("Проект не найден.");
       return Response.json({ ok: true });
     }
     if (url.searchParams.get("entity") === "position") {
       const position = await env.DB.prepare("SELECT employment_type AS employmentType, department, position FROM position_catalog WHERE id = ? AND active = 1").bind(id).first<{ employmentType: string; department: string; position: string }>();
-      if (!position) throw new Error("Должность не найдена.");
+      if (!position) throw new PublicRequestError("Должность не найдена.");
       const usage = await env.DB.prepare("SELECT id FROM employees WHERE employment_type = ? AND department = ? AND position = ? AND active = 1 LIMIT 1").bind(position.employmentType, position.department, position.position).first();
-      if (usage) throw new Error("Должность используется сотрудниками. Сначала измените их карточки.");
+      if (usage) throw new PublicRequestError("Должность используется сотрудниками. Сначала измените их карточки.");
       const results = await env.DB.batch([
         env.DB.prepare("DELETE FROM position_catalog WHERE id = ?").bind(id),
         env.DB.prepare("DELETE FROM personnel_options WHERE kind = 'position' AND name = ? AND NOT EXISTS (SELECT 1 FROM employees WHERE position = ? AND active = 1) AND NOT EXISTS (SELECT 1 FROM position_catalog WHERE position = ? AND active = 1)").bind(position.position, position.position, position.position),
       ]);
-      if (!results[0].meta.changes) throw new Error("Должность не найдена.");
+      if (!results[0].meta.changes) throw new PublicRequestError("Должность не найдена.");
       await reconcilePositionCatalogOptions();
       return Response.json({ ok: true });
     }
     if (url.searchParams.get("entity") === "directory") {
       const directory = directoryTable(url.searchParams.get("kind"));
       const siteId = asPositiveInteger(url.searchParams.get("siteId"));
-      if (!directory || (!directory.global && !siteId)) throw new Error("Не указан справочник или объект.");
+      if (!directory || (!directory.global && !siteId)) throw new PublicRequestError("Не указан справочник или объект.");
       if (!directory.global && !canAccessProject(authUser, siteId)) return forbidden();
-      if (directory.key === "shift") throw new Error("Смены фиксированы для всех проектов: день и ночь.");
+      if (directory.key === "shift") throw new PublicRequestError("Смены фиксированы для всех проектов: день и ночь.");
       let result;
       if (directory.global) {
         const option = await env.DB.prepare("SELECT name FROM personnel_options WHERE id = ? AND kind = ? AND active = 1").bind(id, directory.key).first<{ name: string }>();
-        if (!option) throw new Error("Значение справочника не найдено.");
+        if (!option) throw new PublicRequestError("Значение справочника не найдено.");
         const column = PERSONNEL_COLUMNS[directory.key as keyof typeof PERSONNEL_COLUMNS];
         const usage = await env.DB.prepare(`SELECT id FROM employees WHERE ${column} = ? AND active = 1 LIMIT 1`).bind(option.name).first();
-        if (usage) throw new Error("Значение используется в карточках рабочих. Сначала измените данные этих рабочих.");
+        if (usage) throw new PublicRequestError("Значение используется в карточках рабочих. Сначала измените данные этих рабочих.");
         result = await env.DB.prepare("UPDATE personnel_options SET active = 0 WHERE id = ? AND kind = ? AND active = 1").bind(id, directory.key).run();
       } else {
         result = await env.DB.transaction(async transaction => {
@@ -174,10 +176,10 @@ export async function handleDELETE(request: Request) {
           return archived;
         });
       }
-      if (!result.meta.changes) throw new Error("Значение справочника не найдено.");
+      if (!result.meta.changes) throw new PublicRequestError("Значение справочника не найдено.");
       return Response.json({ ok: true });
     }
-    throw new Error("Неизвестный тип данных для удаления.");
+    throw new PublicRequestError("Неизвестный тип данных для удаления.");
   } catch (error) {
     return placementErrorResponse(error, "Не удалось удалить строку.");
   }

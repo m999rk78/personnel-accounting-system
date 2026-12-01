@@ -1,3 +1,5 @@
+import { readRequestText } from "../../requestBody.ts";
+import { unexpectedErrorResponse } from "../../apiErrors.ts";
 import { getDatabase } from "../../../db/client";
 import { withAuditTrail } from "../../auditLog";
 import { assertSameOrigin, getAuthUser } from "../../auth";
@@ -7,8 +9,7 @@ import { EquipmentReportError } from "../../equipmentReportWorkflow";
 
 function errorResponse(error: unknown) {
   if (error instanceof EquipmentReportError) return Response.json({ error: error.message, code: error.code, details: error.details }, { status: error.status });
-  console.error("Equipment report request failed", error);
-  return Response.json({ error: "Не удалось выполнить действие с отчётом техники." }, { status: 500 });
+  return unexpectedErrorResponse(error, "Не удалось выполнить действие с отчётом техники.", "equipment-report.request");
 }
 
 export async function GET(request: Request) {
@@ -40,7 +41,7 @@ async function handlePOST(request: Request) {
     try {
       const maxBytes = 8 * 1024 * 1024;
       if (Number(request.headers.get("content-length") ?? 0) > maxBytes) throw new EquipmentReportError("Отчёт слишком большой. Сохраните строки по частям.", 413, "REPORT_TOO_LARGE");
-      const text = await request.text();
+      const text = await readRequestText(request, maxBytes, () => new EquipmentReportError("Отчёт слишком большой. Сохраните строки по частям.", 413, "REPORT_TOO_LARGE"));
       if (new TextEncoder().encode(text).byteLength > maxBytes) throw new EquipmentReportError("Отчёт слишком большой. Сохраните строки по частям.", 413, "REPORT_TOO_LARGE");
       const value: unknown = JSON.parse(text);
       if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error();

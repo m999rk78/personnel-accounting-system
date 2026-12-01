@@ -28,6 +28,7 @@ async function loadRoute(name) {
     ...Object.fromEntries(["roles", "permissionModel", "projectScopedData", "equipmentAvailability", "equipmentImport", "equipmentTimesheetUnits", "equipmentReportWorkflow"].map(module => [`../../${module}`, fileUrl(module)])),
   };
   for (const [specifier, target] of Object.entries(replacements)) code = code.replaceAll(JSON.stringify(specifier), JSON.stringify(target));
+  for (const helper of ["apiErrors", "requestBody", "requestErrors"]) for (const prefix of ["./", "../../"]) code = code.replaceAll(JSON.stringify(`${prefix}${helper}.ts`), JSON.stringify(new URL(`../app/${helper}.ts`, import.meta.url).href));
   return import(dataUrl(code));
 }
 process.env.NODE_ENV = "production";
@@ -42,7 +43,7 @@ function databaseFixture(events = []) {
   const db = {
     queries,
     prepare(sql) {
-      assert.match(sql.trim(), /^SELECT\b/);
+      assert.match(sql.trim(), /^(SELECT\b|SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY$)/);
       let values = [];
       const rows = () => {
         queries.push({ sql, values });
@@ -67,9 +68,10 @@ function databaseFixture(events = []) {
         if (sql.includes("FROM equipment_entries")) return [{ id: 81, note: "Строка отчёта", hours: 8 }];
         return [];
       };
-      const statement = { bind(...bound) { values = bound; return statement; }, async all() { return { results: rows() }; }, async first() { return rows()[0] ?? null; } };
+      const statement = { bind(...bound) { values = bound; return statement; }, async all() { return { results: rows() }; }, async first() { return rows()[0] ?? null; }, async run() { return { results: rows() }; } };
       return statement;
     },
+    async transaction(callback) { return callback(db); },
     async readBatch(statements) { return Promise.all(statements.map(statement => statement.all())); },
   };
   return db;

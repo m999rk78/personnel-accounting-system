@@ -1,3 +1,4 @@
+import { PublicRequestError } from "./requestErrors.ts";
 import { moveRowBlock, orderRowsByIds, type RowMove, type RowOrderId } from "./tableRowOrder.ts";
 
 export const equipmentReportOrderScope = "equipment-report-rows";
@@ -14,7 +15,7 @@ export function orderEquipmentReportCrewRows<T extends { id: number; reportId: n
 /** A saved draft keeps its manual position when its UUID becomes a persisted row. */
 export function remapEquipmentReportOrder(order: readonly string[], aliases: Record<string, string>, allowed: ReadonlySet<string>): string[] {
   for (const [oldId, newId] of Object.entries(aliases)) {
-    if (!isUnsavedEquipmentReportOrderId(oldId) || !isEquipmentReportOrderId(newId) || !allowed.has(newId) || oldId.slice(0, 10) !== newId.slice(0, 10)) throw new Error("Не удалось сопоставить сохранённые строки отчёта техники.");
+    if (!isUnsavedEquipmentReportOrderId(oldId) || !isEquipmentReportOrderId(newId) || !allowed.has(newId) || oldId.slice(0, 10) !== newId.slice(0, 10)) throw new PublicRequestError("Не удалось сопоставить сохранённые строки отчёта техники.");
   }
   return [...new Set(order.map(id => aliases[id] ?? id))];
 }
@@ -22,8 +23,8 @@ export function remapEquipmentReportOrder(order: readonly string[], aliases: Rec
 /** Moving one equipment job never moves another job or crosses a report date. */
 export function moveEquipmentReportRows(order: readonly string[], move: RowMove<string>): string[] {
   const date = move.movingIds[0]?.slice(0, 10);
-  if (!date || move.movingIds.some(id => id.slice(0, 10) !== date)) throw new Error("Выберите для переноса строки одной даты.");
-  if (move.targetId && move.targetId.slice(0, 10) !== date) throw new Error("Строки можно перемещать только внутри одной даты отчёта.");
+  if (!date || move.movingIds.some(id => id.slice(0, 10) !== date)) throw new PublicRequestError("Выберите для переноса строки одной даты.");
+  if (move.targetId && move.targetId.slice(0, 10) !== date) throw new PublicRequestError("Строки можно перемещать только внутри одной даты отчёта.");
   const dayRows = order.filter(id => id.slice(0, 10) === date);
   const next = moveRowBlock(dayRows, { ...move, displayedIds: move.displayedIds?.filter(id => id.slice(0, 10) === date) });
   let index = 0;

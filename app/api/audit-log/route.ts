@@ -1,3 +1,4 @@
+import { requestErrorResponse } from "../../apiErrors.ts";
 import { getDatabase } from "../../../db/client";
 import { ensureAuditSchema } from "../../auditLog";
 import { getAuthUser } from "../../auth";
@@ -88,7 +89,6 @@ export async function GET(request: Request) {
     const events = scoped ? result.results.map(event => ({ ...event, afterData: restrictContextToProjects(event.afterData, siteIds ?? []) })) : result.results;
     return Response.json({ events, hasMore: result.results.length === limit });
   } catch (error) {
-    console.error("Audit log request failed", error);
-    return Response.json({ error: error instanceof Error ? error.message : "Не удалось загрузить журнал действий." }, { status: 500 });
+    return requestErrorResponse(error, "Не удалось загрузить журнал действий.", "audit.read");
   }
 }

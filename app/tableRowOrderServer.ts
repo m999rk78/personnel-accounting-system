@@ -1,3 +1,4 @@
+import { PublicRequestError } from "./requestErrors.ts";
 import { getDatabase, type PostgresDatabase } from "../db/client";
 import { hasPermission, hasReportStatusPermission, type PermissionResource } from "./permissionModel";
 import type { AuthUser } from "./auth";
@@ -48,7 +49,7 @@ const scopes: Record<string, { project?: boolean; personal?: boolean; resources:
 
 export function rowOrderAccess(user: AuthUser, scope: string, siteId: number | null) {
   const definition = scopes[scope];
-  if (!definition) throw new Error("Неизвестная таблица.");
+  if (!definition) throw new PublicRequestError("Неизвестная таблица.");
   const scopedCatalog = hasRestrictedProjectAccess(user) && scopedCatalogs.has(scope);
   const projectIds = accessibleProjectIds(user) ?? [];
   const projectId = definition.project ? siteId : scopedCatalog ? siteId ?? projectIds[0] ?? null : null;

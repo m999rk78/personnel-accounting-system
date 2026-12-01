@@ -119,7 +119,13 @@ test("an anonymous status check does not create or renew a session", async () =>
   assert.deepEqual(boundary.calls, []);
 });
 
-test("renewal database failures stay server failures rather than false authenticated/unauthenticated responses", async () => {
+test("renewal database failures return a redacted server failure rather than false authenticated/unauthenticated responses", async () => {
   boundary.configure({ id: 7 }, null, true);
-  await assert.rejects(GET(request()), /Temporary isolated renewal failure/);
+  const response = await GET(request());
+  assert.equal(response.status, 500);
+  const body = await response.json();
+  assert.equal(body.code, "INTERNAL_ERROR");
+  assert.ok(body.requestId);
+  assert.doesNotMatch(JSON.stringify(body), /Temporary isolated renewal failure/);
+  assert.equal(response.headers.get("set-cookie"), null);
 });

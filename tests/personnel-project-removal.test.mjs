@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
 import ts from "typescript";
+import { PublicRequestError } from "../app/requestErrors.ts";
 
 const deletionSource = await readFile(new URL("../app/server/data/deleteData.ts", import.meta.url), "utf8");
 const ast = ts.createSourceFile("deleteData.ts", deletionSource, ts.ScriptTarget.Latest, true);
@@ -16,6 +17,7 @@ function visit(node) {
 visit(ast);
 
 function bindRemoval(entity, environment) {
+  environment = { PublicRequestError, ...environment };
   const branch = deleteBranches.get(entity);
   assert.ok(branch, `Expected the actual removal branch for ${entity}`);
   const code = ts.transpileModule(`async function remove() ${branch}`, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;

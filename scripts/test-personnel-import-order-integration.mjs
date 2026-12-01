@@ -4,6 +4,7 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import pg from "pg";
 import ts from "typescript";
+import { resolveSecurityTestImports } from "./lib/resolve-security-test-imports.mjs";
 import { rolePermissionTemplate } from "../app/permissionModel.ts";
 import { noCustomRolesUrl, noPermissionChangesUrl } from "../tests/fixtures/custom-role-imports.mjs";
 import { compileModuleGraph } from "./lib/compile-module-graph.mjs";
@@ -14,6 +15,7 @@ const sourceUrl = value => `data:text/javascript;base64,${Buffer.from(value).toS
 async function compile(path, replacements) {
   let code = ts.transpileModule(await readFile(new URL(path, import.meta.url), "utf8"), { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext } }).outputText;
   for (const [specifier, target] of Object.entries(replacements)) code = code.replaceAll(JSON.stringify(specifier), JSON.stringify(target));
+  code = resolveSecurityTestImports(code, new URL(path, import.meta.url));
   return sourceUrl(code);
 }
 const { PostgresDatabase, PostgresStatement } = await import(await compile("../db/client.ts", { pg: import.meta.resolve("pg") }));
@@ -46,6 +48,9 @@ const file = name => new URL(`../app/${name}.ts`, import.meta.url).href;
 const noop = names => sourceUrl(names.map(name => `export async function ${name}(){return {};}`).join("\n"));
 const dataReplacements = {
   "../../../db/client": boundary, "../../auth": boundary,
+  // Native helper modules and compiled route modules must share the same
+  // public-error class identity, just as they do in the application bundle.
+  "../../requestErrors": file("requestErrors"),
   "../../auditLog": sourceUrl("export const withAuditTrail=(request,handler)=>handler(request);"),
   "../../compressJsonResponse": sourceUrl("export async function compressJsonResponse(request,response){return response;}"),
   "../../permissions": noPermissionChangesUrl, "../../customRolesServer": noCustomRolesUrl,
@@ -111,8 +116,10 @@ try {
     CREATE TRIGGER reject_import_order_write BEFORE UPDATE ON table_row_orders FOR EACH ROW EXECUTE FUNCTION pg_temp.reject_import_order_write();`);
   const beforeFailure = await snapshot();
   const failed = await post({ action: "import-employees", employees: [employee("Existing A", "ONE; TWO"), employee("New rollback row", "TWO")] });
-  assert.equal(failed.status, 400);
-  assert.match(failed.payload.error, /Synthetic import-order failure/);
+  assert.equal(failed.status, 500);
+  assert.equal(failed.payload.code, "INTERNAL_ERROR");
+  assert.ok(failed.payload.requestId);
+  assert.doesNotMatch(JSON.stringify(failed.payload), /Synthetic import-order failure/);
   assert.deepEqual(await snapshot(), beforeFailure);
   console.log("PASS: mixed existing/new file order, project subsequences, reimport, duplicate rejection, independent manual orders, Bitrix state and late-failure rollback; TEMP tables only.");
 } finally {

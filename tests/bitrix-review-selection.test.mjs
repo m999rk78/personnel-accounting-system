@@ -31,6 +31,8 @@ async function serverHarness(rows, failIds = []) {
   assert.ok(fn && guard);
   const fixture = `
     import { isBitrixCentralOfficeEmployee } from ${JSON.stringify(new URL("../app/bitrix24Sync.ts", import.meta.url).href)};
+    import { PublicRequestError } from ${JSON.stringify(new URL("../app/requestErrors.ts", import.meta.url).href)};
+    import { logServerError } from ${JSON.stringify(new URL("../app/apiErrors.ts", import.meta.url).href)};
     const rows=${JSON.stringify(rows)}, failures=new Set(${JSON.stringify(failIds)});
     export const calls=[];
     const env={DB:{prepare(){return {bind(ids){return {async all(){return {results:rows.filter(row=>ids.includes(row.id))}}}}}}}};
@@ -62,6 +64,8 @@ test("bulk API chooses each employee's own linked Bitrix card and preserves part
   assert.deepEqual(api.calls, [3, 1, 2].map(id => ({ id, bitrixId: `B${id}`, position: `Разная должность ${id}` })));
   assert.deepEqual(result.updatedEmployees.map(row => row.id), [3, 1]);
   assert.equal(result.failedEmployees[0].id, 2);
+  assert.equal(result.failedEmployees[0].error, "Не удалось обновить сотрудника.");
+  assert.doesNotMatch(JSON.stringify(result.failedEmployees), /Ошибка отдельной карточки/);
 });
 test("bulk API refuses unlinked, unauthorized dismissal, ignored, missing and oversized selections", async () => {
   const api = await serverHarness([linked(1), { ...linked(2), bitrix24Id: null }, { ...linked(3), checkStatus: "dismissed_in_bitrix" }, { ...linked(4), acknowledgedAt: "2026-11-02" }]);

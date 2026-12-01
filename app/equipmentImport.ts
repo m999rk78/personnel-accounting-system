@@ -1,3 +1,4 @@
+import { PublicRequestError } from "./requestErrors.ts";
 import { equipmentExcelName } from "./equipmentExcel.ts";
 import { parsePersonnelImportDate } from "./personnelImportDates.ts";
 
@@ -37,14 +38,14 @@ export function equipmentRegistryProjectIndex(projects: readonly { id: number; n
 
 export function resolveEquipmentRegistryProject(index: ReturnType<typeof equipmentRegistryProjectIndex>, value: unknown, hasProjectColumn: boolean) {
   if (!hasProjectColumn) return undefined;
-  if (typeof value !== "string") throw new Error("название проекта должно быть текстом");
+  if (typeof value !== "string") throw new PublicRequestError("название проекта должно быть текстом");
   const name = value.trim();
-  if (name.length > 240) throw new Error("название проекта должно содержать не более 240 символов");
+  if (name.length > 240) throw new PublicRequestError("название проекта должно содержать не более 240 символов");
   const normalized = normalizeEquipmentImportName(name);
   if (!normalized || ["не назначена", "не назначен", "без проекта", "-", "—"].includes(normalized)) return null;
   const matches = index.get(normalized) ?? [];
-  if (!matches.length) throw new Error(`проект «${name}» не найден`);
-  if (matches.length !== 1) throw new Error(`название проекта «${name}» неоднозначно: найдены несколько проектов; задайте уникальные названия перед импортом`);
+  if (!matches.length) throw new PublicRequestError(`проект «${name}» не найден`);
+  if (matches.length !== 1) throw new PublicRequestError(`название проекта «${name}» неоднозначно: найдены несколько проектов; задайте уникальные названия перед импортом`);
   return matches[0];
 }
 
@@ -52,7 +53,7 @@ export function assertUniqueEquipmentImportIdentities(rows: readonly { identityK
   const seen = new Map<string, number>();
   rows.forEach((row, index) => {
     const previous = seen.get(row.identityKey);
-    if (previous !== undefined) throw new Error(`Строка ${index + 1}: эта техника уже указана в строке ${previous + 1}. Оставьте одну строку на единицу техники.`);
+    if (previous !== undefined) throw new PublicRequestError(`Строка ${index + 1}: эта техника уже указана в строке ${previous + 1}. Оставьте одну строку на единицу техники.`);
     seen.set(row.identityKey, index);
   });
 }
@@ -81,32 +82,32 @@ export function equipmentImportIndex(units: readonly EquipmentImportUnit[]) {
 
 export function matchEquipmentImportUnit(index: ReturnType<typeof equipmentImportIndex>, identifier: string) {
   const candidates = index.get(identifierKey(identifier)) ?? [];
-  if (!candidates.length) throw new Error("техника с таким полным наименованием не найдена в проекте; скопируйте наименование из листа «Справочники»");
-  if (candidates.length !== 1) throw new Error("полное наименование техники неоднозначно: найдены разные единицы; уточните карточки реестра");
+  if (!candidates.length) throw new PublicRequestError("техника с таким полным наименованием не найдена в проекте; скопируйте наименование из листа «Справочники»");
+  if (candidates.length !== 1) throw new PublicRequestError("полное наименование техники неоднозначно: найдены разные единицы; уточните карточки реестра");
   return candidates[0];
 }
 
 export function normalizeEquipmentImportRows(input: unknown): EquipmentImportRow[] {
-  if (!Array.isArray(input) || !input.length || input.length > 5000) throw new Error("В файле должно быть от 1 до 5000 заполненных строк отчёта техники.");
+  if (!Array.isArray(input) || !input.length || input.length > 5000) throw new PublicRequestError("В файле должно быть от 1 до 5000 заполненных строк отчёта техники.");
   return input.map((value, index) => {
     const rowNumber = index + 1;
-    if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error(`Строка ${rowNumber}: некорректные данные отчёта.`);
+    if (!value || typeof value !== "object" || Array.isArray(value)) throw new PublicRequestError(`Строка ${rowNumber}: некорректные данные отчёта.`);
     const row = value as Record<string, unknown>;
     const field = (key: string, label: string, maximum = 240, optional = false) => {
       const value = row[key];
       if (optional && (value === undefined || value === null)) return "";
-      if (typeof value !== "string") throw new Error(`Строка ${rowNumber}: ${label} должно быть текстом.`);
+      if (typeof value !== "string") throw new PublicRequestError(`Строка ${rowNumber}: ${label} должно быть текстом.`);
       const result = value.trim();
-      if ((!optional && (!result || result === "-" || result === "—")) || result.length > maximum) throw new Error(`Строка ${rowNumber}: заполните ${label} (до ${maximum} символов).`);
+      if ((!optional && (!result || result === "-" || result === "—")) || result.length > maximum) throw new PublicRequestError(`Строка ${rowNumber}: заполните ${label} (до ${maximum} символов).`);
       return result;
     };
     const workDate = field("workDate", "дату", 10);
-    if (!/^\d{4}-\d{2}-\d{2}$/.test(workDate)) throw new Error(`Строка ${rowNumber}: некорректная дата отчёта.`);
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(workDate)) throw new PublicRequestError(`Строка ${rowNumber}: некорректная дата отчёта.`);
     try { parsePersonnelImportDate(workDate); }
-    catch { throw new Error(`Строка ${rowNumber}: некорректная календарная дата отчёта.`); }
+    catch { throw new PublicRequestError(`Строка ${rowNumber}: некорректная календарная дата отчёта.`); }
     const rawHours = row.hours;
     const hours = typeof rawHours === "number" ? rawHours : typeof rawHours === "string" && /^\d{1,2}$/.test(rawHours.trim()) ? Number(rawHours.trim()) : NaN;
-    if (!Number.isInteger(hours) || hours < 1 || hours > 10) throw new Error(`Строка ${rowNumber}: часы должны быть целым числом от 1 до 10.`);
+    if (!Number.isInteger(hours) || hours < 1 || hours > 10) throw new PublicRequestError(`Строка ${rowNumber}: часы должны быть целым числом от 1 до 10.`);
     return {
       rowNumber, workDate,
       equipmentName: field("equipmentName", "полное наименование техники", 1000),
@@ -134,8 +135,8 @@ function optionIndex(rows: readonly EquipmentImportOption[]) {
 function findOption(index: ReadonlyMap<string, EquipmentImportOption[]>, name: string, label: string) {
   const key = normalizeEquipmentImportName(name);
   const candidates = index.get(key) ?? [];
-  if (!candidates.length) throw new Error(`${label} «${name}» не найден в справочниках проекта`);
-  if (candidates.length > 1) throw new Error(`${label} «${name}» неоднозначен: в справочнике есть повторяющиеся названия`);
+  if (!candidates.length) throw new PublicRequestError(`${label} «${name}» не найден в справочниках проекта`);
+  if (candidates.length > 1) throw new PublicRequestError(`${label} «${name}» неоднозначен: в справочнике есть повторяющиеся названия`);
   return candidates[0].id;
 }
 
@@ -165,10 +166,11 @@ export function planEquipmentImport(rows: readonly EquipmentImportRow[], referen
       const subworkTypeId = findOption(subworkTypes.get(mainWorkTypeId) ?? new Map(), row.subworkTypeName, "Подвид работы выбранного вида");
       return [{ ...row, equipmentId: unit.id, shiftId, mainWorkTypeId, subworkTypeId }];
     } catch (error) {
+      if (!(error instanceof PublicRequestError)) throw error;
       issues.push(`Строка ${row.rowNumber}: ${error instanceof Error ? error.message : "не удалось сопоставить справочники"}`);
       return [];
     }
   });
-  if (issues.length) throw new Error(`Импорт остановлен. ${issues.slice(0, 5).join("; ")}${issues.length > 5 ? `; ещё ошибок: ${issues.length - 5}` : ""}.`);
+  if (issues.length) throw new PublicRequestError(`Импорт остановлен. ${issues.slice(0, 5).join("; ")}${issues.length > 5 ? `; ещё ошибок: ${issues.length - 5}` : ""}.`);
   return result;
 }

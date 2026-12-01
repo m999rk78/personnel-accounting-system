@@ -10,6 +10,7 @@ const dataUrl = source => `data:text/javascript;base64,${Buffer.from(source).toS
 async function load(path, replacements) {
   let source = ts.transpileModule(await readFile(new URL(path, import.meta.url), "utf8"), { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext } }).outputText;
   for (const [specifier, target] of Object.entries(replacements)) source = source.replaceAll(JSON.stringify(specifier), JSON.stringify(target));
+  for (const helper of ["apiErrors", "requestBody", "requestErrors"]) for (const prefix of ["./", "../../"]) source = source.replaceAll(JSON.stringify(`${prefix}${helper}.ts`), JSON.stringify(new URL(`../app/${helper}.ts`, import.meta.url).href));
   return import(dataUrl(source));
 }
 

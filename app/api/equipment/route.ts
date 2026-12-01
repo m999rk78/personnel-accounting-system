@@ -1,3 +1,6 @@
+import { requestErrorResponse, unexpectedErrorResponse } from "../../apiErrors.ts";
+import { PublicRequestError } from "../../requestErrors.ts";
+import { readJsonBody } from "../../requestBody.ts";
 import { projectEntitiesAllowed } from "../../projectScopedData";
 import { accessibleProjectIds, canAccessProject, hasRestrictedProjectAccess } from "../../roles";
 import { getDatabase } from "../../../db/client";
@@ -59,7 +62,7 @@ function validMonth(value: unknown): value is string {
 
 function nextMonthStart(month: string) {
   const [year, monthNumber] = month.split("-").map(Number);
-  return monthNumber === 12 ? `${year + 1}-01-01` : `${year}-${String(monthNumber + 1).padStart(2, "0")}-01`;
+  return monthNumber === 12 ? `${String(year + 1).padStart(4, "0")}-01-01` : `${String(year).padStart(4, "0")}-${String(monthNumber + 1).padStart(2, "0")}-01`;
 }
 
 function text(value: unknown, maxLength = 240) {
@@ -94,12 +97,12 @@ function validateEquipment(input: EquipmentInput, strict = false) {
     for (const key of Object.keys(limits) as Array<keyof typeof limits>) {
       const value = input[key];
       if (value === undefined || value === null) continue;
-      if (typeof value !== "string" || value.trim().length > limits[key]) throw new Error(`Поле «${labels[key]}» должно быть текстом длиной до ${limits[key]} символов.`);
+      if (typeof value !== "string" || value.trim().length > limits[key]) throw new PublicRequestError(`Поле «${labels[key]}» должно быть текстом длиной до ${limits[key]} символов.`);
     }
   }
   const values = equipmentValues(input);
   if (!values.organization || !values.equipmentType || !values.model) {
-    throw new Error("Заполните организацию, тип и модель техники.");
+    throw new PublicRequestError("Заполните организацию, тип и модель техники.");
   }
   return values;
 }
@@ -315,7 +318,7 @@ async function validateReferenceIds(siteId: number, equipmentId: number, shiftId
     db.prepare("SELECT id FROM subwork_types WHERE id = ? AND site_id = ? AND active = 1 AND main_work_type_id = ?").bind(subworkTypeId, siteId, mainWorkTypeId),
   ]);
   if (!equipment.results.length || !shift.results.length || !zone.results.length || !mainWork.results.length || !subwork.results.length) {
-    throw new Error("Одно из выбранных значений отсутствует в справочниках проекта.");
+    throw new PublicRequestError("Одно из выбранных значений отсутствует в справочниках проекта.");
   }
 }
 
@@ -399,20 +402,91 @@ async function setEquipmentProjectAssignment(database: EquipmentAssignmentDataba
       ended_at = NULL`).bind(equipmentId, projectSiteId).run();
 }
 
+async function readEquipmentTimesheetMonth(
+  db: Pick<ReturnType<typeof getDatabase>, "prepare" | "readBatch">,
+  siteId: number,
+  month: string,
+  responseBase: Record<string, unknown>,
+) {
+  const monthStart = `${month}-01`;
+  const monthEnd = nextMonthStart(month);
+  const [units, entries, marks] = await db.readBatch([
+    equipmentTimesheetUnitsStatement(db, siteId, monthStart, monthEnd),
+    db.prepare(`SELECT ee.id, ee.work_date AS "workDate", ee.equipment_id AS "equipmentId",
+      ee.shift_id AS "shiftId", ee.zone_id AS "zoneId", ee.main_work_type_id AS "mainWorkTypeId",
+      ee.subwork_type_id AS "subworkTypeId", ee.note, ee.hours,
+      ee.responsible_user_id AS "responsibleUserId", responsible.full_name AS "responsibleUserName", ee.revision,
+      eu.organization, eu.equipment_type AS "equipmentType", eu.brand, eu.model,
+      eu.registration_number AS "registrationNumber",
+      s.name AS "shiftName", z.name AS "zoneName", mw.name AS "mainWorkTypeName", sw.name AS "subworkTypeName"
+      FROM equipment_entries ee
+      JOIN equipment_units eu ON eu.id = ee.equipment_id
+      JOIN shifts s ON s.id = ee.shift_id
+      JOIN zones z ON z.id = ee.zone_id
+      JOIN main_work_types mw ON mw.id = ee.main_work_type_id
+      JOIN subwork_types sw ON sw.id = ee.subwork_type_id
+      LEFT JOIN app_users responsible ON responsible.id = ee.responsible_user_id
+      WHERE ee.site_id = ? AND ee.work_date >= ? AND ee.work_date < ? AND ee.deleted_at IS NULL
+      ORDER BY ee.work_date, eu.equipment_type, eu.model, ee.id`).bind(siteId, monthStart, monthEnd),
+    db.prepare(`SELECT equipment_id AS "equipmentId", work_date AS "workDate",
+      productive_hours AS "productiveHours", downtime_hours AS "downtimeHours",
+      note, created_by AS "updatedBy", id::text || ':' || xmin::text || ':' || updated_at::text AS revision
+      FROM equipment_timesheet_marks
+      WHERE site_id = ? AND work_date >= ? AND work_date < ?
+      ORDER BY work_date, equipment_id`).bind(siteId, monthStart, monthEnd),
+  ]);
+  return {
+    ...responseBase,
+    month,
+    workDate: `${month}-01`,
+    reportSubmitted: false,
+    foremanProgress: [],
+    units: units.results,
+    availableUnits: [],
+    sites: [],
+    entries: entries.results,
+    marks: marks.results,
+    dailyTimesheetMarks: [],
+    filledDates: [],
+    shifts: [],
+    zones: [],
+    mainWorkTypes: [],
+    subworkTypes: [],
+  };
+}
+
 async function handleGET(request: Request) {
   try {
     const authUser = await getAuthUser(request);
     if (!authUser) return errorResponse("Требуется авторизация.", 401);
     const url = new URL(request.url);
     const requestedSiteId = positiveInteger(url.searchParams.get("siteId"));
-    const workDate = url.searchParams.get("date");
+    const requestedWorkDate = url.searchParams.get("date");
     const month = url.searchParams.get("month");
+    const startMonth = url.searchParams.get("startMonth");
+    const endMonth = url.searchParams.get("endMonth");
+    const rangeRequested = startMonth !== null || endMonth !== null;
     const requestedRangeStart = url.searchParams.get("rangeStart");
     const requestedRangeEnd = url.searchParams.get("rangeEnd");
     const scope = url.searchParams.get("scope") ?? "project";
     const section = url.searchParams.get("section") ?? "daily";
     const viewMode = url.searchParams.get("view") ?? "daily";
-    if (!requestedSiteId || !validDate(workDate) || !validMonth(month)) return errorResponse("Некорректный объект, дата или месяц.", 400);
+    if (!requestedSiteId || (rangeRequested
+      ? month !== null || requestedWorkDate !== null || !validMonth(startMonth) || !validMonth(endMonth) || startMonth > endMonth
+      : !validDate(requestedWorkDate) || !validMonth(month))) return errorResponse("Некорректный объект, дата или месяц.", 400);
+    if (rangeRequested && (viewMode !== "timesheet" || section !== "month" || scope !== "project"
+      || requestedRangeStart !== null || requestedRangeEnd !== null)) return errorResponse("Диапазон месяцев доступен только для табеля техники.", 400);
+    const workDate = rangeRequested ? `${startMonth}-01` : requestedWorkDate!;
+    const months: string[] = [];
+    if (rangeRequested) {
+      let cursor = startMonth!;
+      while (cursor <= endMonth!) {
+        if (months.length === 13) return errorResponse("Для выгрузки можно выбрать не более 13 календарных месяцев.", 400);
+        months.push(cursor);
+        if (cursor === endMonth) break;
+        cursor = nextMonthStart(cursor).slice(0, 7);
+      }
+    } else months.push(month!);
     if ((requestedRangeStart && !validDate(requestedRangeStart)) || (requestedRangeEnd && !validDate(requestedRangeEnd))) return errorResponse("Некорректный диапазон дат.", 400);
     if (!["project", "global", "assignments", "carryover", "export-range"].includes(scope)) return errorResponse("Некорректный режим загрузки техники.", 400);
     if (!["daily", "month", "registry", "project"].includes(section)) return errorResponse("Некорректный раздел учёта техники.", 400);
@@ -489,51 +563,19 @@ async function handleGET(request: Request) {
       const entries = await equipmentEntriesForDateStatement(siteId, previous.workDate, authUser.id).all();
       return Response.json({ sourceDate: previous.workDate, entries: entries.results });
     }
-    const monthStart = `${month}-01`;
-    const monthEnd = nextMonthStart(month);
+    const monthStart = `${months[0]}-01`;
     if (viewMode === "timesheet" && section === "month" && scope === "project") {
-      const [units, entries, marks] = await db.readBatch([
-        equipmentTimesheetUnitsStatement(db, siteId, monthStart, monthEnd),
-        db.prepare(`SELECT ee.id, ee.work_date AS "workDate", ee.equipment_id AS "equipmentId",
-          ee.shift_id AS "shiftId", ee.zone_id AS "zoneId", ee.main_work_type_id AS "mainWorkTypeId",
-          ee.subwork_type_id AS "subworkTypeId", ee.note, ee.hours,
-          ee.responsible_user_id AS "responsibleUserId", responsible.full_name AS "responsibleUserName", ee.revision,
-          eu.organization, eu.equipment_type AS "equipmentType", eu.brand, eu.model,
-          eu.registration_number AS "registrationNumber",
-          s.name AS "shiftName", z.name AS "zoneName", mw.name AS "mainWorkTypeName", sw.name AS "subworkTypeName"
-          FROM equipment_entries ee
-          JOIN equipment_units eu ON eu.id = ee.equipment_id
-          JOIN shifts s ON s.id = ee.shift_id
-          JOIN zones z ON z.id = ee.zone_id
-          JOIN main_work_types mw ON mw.id = ee.main_work_type_id
-          JOIN subwork_types sw ON sw.id = ee.subwork_type_id
-          LEFT JOIN app_users responsible ON responsible.id = ee.responsible_user_id
-          WHERE ee.site_id = ? AND ee.work_date >= ? AND ee.work_date < ? AND ee.deleted_at IS NULL
-          ORDER BY ee.work_date, eu.equipment_type, eu.model, ee.id`).bind(siteId, monthStart, monthEnd),
-        db.prepare(`SELECT equipment_id AS "equipmentId", work_date AS "workDate",
-          productive_hours AS "productiveHours", downtime_hours AS "downtimeHours",
-          note, created_by AS "updatedBy", id::text || ':' || xmin::text || ':' || updated_at::text AS revision
-          FROM equipment_timesheet_marks
-          WHERE site_id = ? AND work_date >= ? AND work_date < ?
-          ORDER BY work_date, equipment_id`).bind(siteId, monthStart, monthEnd),
-      ]);
-      return Response.json({
-        ...responseBase,
-        reportSubmitted: false,
-        foremanProgress: [],
-        units: units.results,
-        availableUnits: [],
-        sites: [],
-        entries: entries.results,
-        marks: marks.results,
-        dailyTimesheetMarks: [],
-        filledDates: [],
-        shifts: [],
-        zones: [],
-        mainWorkTypes: [],
-        subworkTypes: [],
+      // All months and their units, reports and manual marks share a snapshot.
+      // Separate monthly requests can double or lose a report moved between them.
+      const payloads = await db.transaction(async transaction => {
+        await transaction.prepare("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY").run();
+        const results = [];
+        for (const selectedMonth of months) results.push(await readEquipmentTimesheetMonth(transaction, siteId, selectedMonth, responseBase));
+        return results;
       });
+      return Response.json(rangeRequested ? { months: payloads } : { ...payloads[0], workDate });
     }
+
     if (viewMode === "registry" && section === "registry" && scope === "global") {
       const [units, sites] = await db.readBatch([
         equipmentCatalogStatement(authUser),
@@ -652,8 +694,7 @@ async function handleGET(request: Request) {
       subworkTypes: subworkTypes.results,
     });
   } catch (error) {
-    console.error("Equipment request failed", error);
-    return errorResponse(error instanceof Error ? error.message : "Не удалось загрузить учёт техники.", 500);
+    return unexpectedErrorResponse(error, "Не удалось загрузить учёт техники.", "equipment.read");
   }
 }
 
@@ -662,7 +703,8 @@ async function handlePOST(request: Request): Promise<Response> {
     assertSameOrigin(request);
     const authUser = await getAuthUser(request);
     if (!authUser) return errorResponse("Требуется авторизация.", 401);
-    const payload = await request.json() as Record<string, unknown>;
+    const payload = await readJsonBody(request) as Record<string, unknown>;
+    if (!payload || typeof payload !== "object" || Array.isArray(payload)) throw new PublicRequestError("Некорректный запрос учёта техники.");
     const requestedSiteId = positiveInteger(payload.siteId);
     if (!requestedSiteId) return errorResponse("Не указан объект.", 400);
     if (isLegacyEquipmentReportMutation(payload.action)) {
@@ -722,14 +764,16 @@ async function handlePOST(request: Request): Promise<Response> {
       const workDate = payload.workDate;
       const equipmentId = positiveInteger(payload.equipmentId);
       if (!equipmentId) return errorResponse("Не выбрана единица техники.", 400);
-      const equipment = await db.prepare(`SELECT eu.id FROM equipment_units eu WHERE eu.id = ? AND eu.active = 1 AND (
-          EXISTS (SELECT 1 FROM equipment_project_assignments epa WHERE epa.equipment_id = eu.id AND epa.site_id = ? AND epa.active = 1)
-          OR EXISTS (SELECT 1 FROM equipment_entries ee WHERE ee.equipment_id = eu.id AND ee.site_id = ? AND ee.work_date = ? AND ee.deleted_at IS NULL)
-          OR EXISTS (SELECT 1 FROM equipment_timesheet_marks etm WHERE etm.equipment_id = eu.id AND etm.site_id = ? AND etm.work_date = ?)
-        )`).bind(equipmentId, siteId, siteId, workDate, siteId, workDate).first<{ id: number }>();
-      if (!equipment) return errorResponse("Техника не относится к выбранному проекту.", 404);
       return await db.transaction(async transaction => {
         await transaction.prepare("SELECT pg_advisory_xact_lock(hashtext(?))").bind(`equipment-hours:${workDate}:${equipmentId}`).first();
+        // Archiving a unit must not make its existing project/day history immutable.
+        // An unrelated day still requires an active assignment to this project.
+        const equipment = await transaction.prepare(`SELECT eu.id FROM equipment_units eu WHERE eu.id = ? AND (
+            (eu.active = 1 AND EXISTS (SELECT 1 FROM equipment_project_assignments epa WHERE epa.equipment_id = eu.id AND epa.site_id = ? AND epa.active = 1))
+            OR EXISTS (SELECT 1 FROM equipment_entries ee WHERE ee.equipment_id = eu.id AND ee.site_id = ? AND ee.work_date = ? AND ee.deleted_at IS NULL)
+            OR EXISTS (SELECT 1 FROM equipment_timesheet_marks etm WHERE etm.equipment_id = eu.id AND etm.site_id = ? AND etm.work_date = ?)
+          )`).bind(equipmentId, siteId, siteId, workDate, siteId, workDate).first<{ id: number }>();
+        if (!equipment) return errorResponse("Техника не относится к выбранному проекту.", 404);
         const existingMark = await transaction.prepare("SELECT id FROM equipment_timesheet_marks WHERE site_id = ? AND equipment_id = ? AND work_date = ?")
           .bind(siteId, equipmentId, workDate).first<{ id: number }>();
         const readRevision = () => transaction.prepare("SELECT id::text || ':' || xmin::text || ':' || updated_at::text AS revision FROM equipment_timesheet_marks WHERE site_id = ? AND equipment_id = ? AND work_date = ?")
@@ -809,13 +853,13 @@ async function handlePOST(request: Request): Promise<Response> {
           WHERE etm.site_id = ? AND etm.equipment_id = ? AND etm.work_date = ?
             AND etm.productive_hours = 0 AND etm.downtime_hours > 0
           LIMIT 1`).bind(siteId, equipmentId, payload.workDate).first<EquipmentPlanConflict>();
-        if (planConflict) throw new Error(equipmentPlanConflictMessage(planConflict));
+        if (planConflict) throw new PublicRequestError(equipmentPlanConflictMessage(planConflict));
         const used = await transaction.prepare(`SELECT COALESCE(SUM(hours), 0) AS hours FROM equipment_entries
           WHERE site_id = ? AND work_date = ? AND equipment_id = ? AND deleted_at IS NULL
             AND (?::integer IS NULL OR id <> ?::integer)`)
           .bind(siteId, payload.workDate, equipmentId, entryId, entryId).first<{ hours: number }>();
         if (Number(used?.hours ?? 0) + hours > 20) {
-          throw new Error(`У выбранной техники уже учтено ${Number(used?.hours ?? 0)} ч. За сутки можно указать не более 20 ч.`);
+          throw new PublicRequestError(`У выбранной техники уже учтено ${Number(used?.hours ?? 0)} ч. За сутки можно указать не более 20 ч.`);
         }
         if (entryId) {
           const result = await transaction.prepare(`UPDATE equipment_entries SET work_date = ?, equipment_id = ?, shift_id = ?, zone_id = ?,
@@ -824,7 +868,7 @@ async function handlePOST(request: Request): Promise<Response> {
             WHERE id = ? AND site_id = ? AND deleted_at IS NULL AND revision = ?`)
             .bind(payload.workDate, equipmentId, shiftId, zoneId, mainWorkTypeId, subworkTypeId, note, hours, authUser.fullName,
               authUser.id, entryId, siteId, existing!.revision).run();
-          if (!result.meta.changes) throw new Error("Строка уже была изменена. Обновите отчёт и повторите действие.");
+          if (!result.meta.changes) throw new PublicRequestError("Строка уже была изменена. Обновите отчёт и повторите действие.");
         } else {
           const responsibleUserId = authUser.role === "foreman" ? authUser.id : null;
           await transaction.prepare(`INSERT INTO equipment_entries
@@ -936,7 +980,7 @@ async function handlePOST(request: Request): Promise<Response> {
             model = ?, registration_number = ?, note = ?, active = 1, updated_at = CURRENT_TIMESTAMP
             WHERE id = ?`)
             .bind(identityKey, values.organization, values.equipmentType, values.brand, values.model, values.registrationNumber, values.note, targetUnitId).run();
-          if (!result.meta.changes) throw new Error("Единица техники не найдена.");
+          if (!result.meta.changes) throw new PublicRequestError("Единица техники не найдена.");
         } else {
           const existing = await transaction.prepare("SELECT id FROM equipment_units WHERE identity_key = ? ORDER BY active DESC, id LIMIT 1 FOR UPDATE").bind(identityKey).first<{ id: number }>();
           if (existing) {
@@ -996,7 +1040,8 @@ async function handlePOST(request: Request): Promise<Response> {
           const projectSiteId = resolveEquipmentRegistryProject(sitesByName, row.projectName, hasProjectColumn);
           return { values, identityKey: equipmentIdentity(values), projectSiteId };
         } catch (error) {
-          throw new Error(`Строка ${index + 1}: ${error instanceof Error ? error.message : "некорректные данные"}`);
+          if (error instanceof PublicRequestError) throw new PublicRequestError(`Строка ${index + 1}: ${error.message}`, error.status, error.code);
+          throw error;
         }
       });
       assertUniqueEquipmentImportIdentities(prepared);
@@ -1046,10 +1091,8 @@ async function handlePOST(request: Request): Promise<Response> {
 
     return errorResponse("Неизвестное действие.", 400);
   } catch (error) {
-    console.error("Equipment update failed", error);
-    const message = error instanceof Error ? error.message : "Не удалось сохранить учёт техники.";
-    if (/unique|duplicate|idx_equipment_units_site_identity/i.test(message)) return errorResponse("Единица техники с такими данными уже существует.", 409);
-    return errorResponse(message, 400);
+    if (error !== null && typeof error === "object" && "code" in error && error.code === "23505") return errorResponse("Единица техники с такими данными уже существует.", 409);
+    return requestErrorResponse(error, "Не удалось сохранить учёт техники.", "equipment.update");
   }
 }
 

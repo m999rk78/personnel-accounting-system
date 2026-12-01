@@ -8,6 +8,7 @@ import { compileModuleGraph } from "./fixtures/compile-module-graph.mjs";
 async function moduleSource(path, replacements) {
   let source = ts.transpileModule(await readFile(new URL(path, import.meta.url), "utf8"), { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext } }).outputText;
   for (const [specifier, target] of Object.entries(replacements)) source = source.replaceAll(JSON.stringify(specifier), JSON.stringify(target));
+  for (const helper of ["apiErrors", "requestBody", "requestErrors"]) for (const prefix of ["./", "../../"]) source = source.replaceAll(JSON.stringify(`${prefix}${helper}.ts`), JSON.stringify(new URL(`../app/${helper}.ts`, import.meta.url).href));
   return `data:text/javascript;base64,${Buffer.from(source).toString("base64")}`;
 }
 

@@ -44,6 +44,7 @@ function fixture(existing = true) {
       return { bind(...args) { values = args; return this; },
         async first() { return query()[0] ?? null; }, async all() { return { results: query() }; },
         async run() {
+          if (sql === "SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY") return { results: [], meta: { changes: 0 } };
           writes.push({ sql, values });
           if (sql.includes("INSERT INTO equipment_timesheet_marks")) mark = { productiveHours: values[3], downtimeHours: values[4], note: values[5], revision: `r${++revision}` };
           else if (sql.includes("DELETE FROM equipment_timesheet_marks")) mark = null;

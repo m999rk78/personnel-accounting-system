@@ -23,6 +23,9 @@ const replacements = {
   "../../projectMasters": noop(["ensureProjectMastersSchema", "syncProjectMasters"]),
   "../../workTypeHierarchyServer": noop(["saveSubworkDirectory"]),
   "../../bitrix24Sync": noop(["compareBitrixEmployees", "fetchBitrixEmployeeSnapshot", "normalizeBitrixText", "selectBitrixEmployeesForImport", "selectLinkedBitrixEmployeesForReview", "suggestBitrixEmployeeLinks", "suggestArchivedBitrixEmployeeLinks", "observeLegacyTerminalBitrixDuplicates", "isBitrixCentralOfficeEmployee", "bitrixOfficeTransferDirection"]),
+  [file("requestErrors")]: file("requestErrors"),
+  [file("requestBody")]: file("requestBody"),
+  [file("apiErrors")]: file("apiErrors"),
   ...Object.fromEntries(["roles", "permissionModel", "projectScopedData", "readOptionalBatch", "settingsReadPolicy", "bitrix24Cooldown", "bitrixReviewSelection", "excelDirectoryImports", "personnelImportOrderServer"].map(name => [`../../${name}`, file(name)])),
 };
 // This suite exercises the actual route and its transaction with an in-memory DB.
@@ -142,8 +145,10 @@ test("late order or profile failures roll back employees, project assignments an
   for (const failure of [{ failOrderKey: "import-order:project-personnel:2" }, { failEmployeeId: 1 }]) {
     const db = memoryDatabase(failure);
     const outcome = await importWorkbook(db, workbook);
-    assert.equal(outcome.status, 400);
-    assert.match(outcome.payload.error, /Тестовый сбой/);
+    assert.equal(outcome.status, 500);
+    assert.equal(outcome.payload.code, "INTERNAL_ERROR");
+    assert.match(outcome.payload.requestId, /^[0-9a-f-]{36}$/i);
+    assert.doesNotMatch(JSON.stringify(outcome.payload), /Тестовый сбой/);
     assert.ok(db.writes.length > 0, "rollback must be checked after writes were attempted");
     assert.deepEqual(db.snapshot(), db.original);
   }

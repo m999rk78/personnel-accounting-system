@@ -1,3 +1,4 @@
+import { PublicRequestError } from "./requestErrors.ts";
 export const EMPLOYEE_AVAILABILITY_STATUSES = ["on_site", "unassigned", "transfer", "intershift", "vacation", "sick_leave", "central_office", "dismissed", "blacklisted", "out_of_scope", "deleted", "unknown"] as const;
 export type EmployeeAvailabilityStatus = typeof EMPLOYEE_AVAILABILITY_STATUSES[number];
 export type BitrixOfficeTransferDirection = "to_office" | "to_site";
@@ -450,8 +451,8 @@ function configuredStageStatuses() {
   const raw = process.env.BITRIX24_STAGE_STATUS_MAP?.trim();
   if (!raw) return {};
   let parsed: unknown;
-  try { parsed = JSON.parse(raw); } catch { throw new Error("BITRIX24_STAGE_STATUS_MAP должен содержать корректный JSON-объект."); }
-  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error("BITRIX24_STAGE_STATUS_MAP должен быть JSON-объектом.");
+  try { parsed = JSON.parse(raw); } catch { throw new PublicRequestError("BITRIX24_STAGE_STATUS_MAP должен содержать корректный JSON-объект."); }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new PublicRequestError("BITRIX24_STAGE_STATUS_MAP должен быть JSON-объектом.");
   const result: Record<string, EmployeeAvailabilityStatus> = {};
   for (const [key, value] of Object.entries(parsed)) {
     if (!isAvailabilityStatus(value) || value === "central_office") throw new Error(`Неизвестный статус доступности «${String(value)}» в BITRIX24_STAGE_STATUS_MAP.`);
@@ -462,10 +463,10 @@ function configuredStageStatuses() {
 
 function webhookUrl() {
   const value = process.env.BITRIX24_WEBHOOK_URL?.trim();
-  if (!value) throw new Error("Интеграция с Битрикс24 не настроена: задайте BITRIX24_WEBHOOK_URL.");
+  if (!value) throw new PublicRequestError("Интеграция с Битрикс24 не настроена: задайте BITRIX24_WEBHOOK_URL.");
   let url: URL;
-  try { url = new URL(value.endsWith("/") ? value : `${value}/`); } catch { throw new Error("BITRIX24_WEBHOOK_URL содержит некорректный адрес."); }
-  if (url.protocol !== "https:" && process.env.NODE_ENV === "production") throw new Error("В production BITRIX24_WEBHOOK_URL должен использовать HTTPS.");
+  try { url = new URL(value.endsWith("/") ? value : `${value}/`); } catch { throw new PublicRequestError("BITRIX24_WEBHOOK_URL содержит некорректный адрес."); }
+  if (url.protocol !== "https:" && process.env.NODE_ENV === "production") throw new PublicRequestError("В production BITRIX24_WEBHOOK_URL должен использовать HTTPS.");
   return url;
 }
 
@@ -483,11 +484,11 @@ async function callBitrix(method: string, params: Record<string, unknown>) {
     });
   } catch (error) {
     const cause = error instanceof Error && "cause" in error ? error.cause as { code?: string } | undefined : undefined;
-    if (cause?.code === "ENOTFOUND") throw new Error("Не удалось найти сервер Битрикс24. Проверьте интернет, DNS и адрес webhook.");
+    if (cause?.code === "ENOTFOUND") throw new PublicRequestError("Не удалось найти сервер Битрикс24. Проверьте интернет, DNS и адрес webhook.");
     if (cause?.code === "UND_ERR_CONNECT_TIMEOUT" || (error instanceof Error && /timeout/i.test(`${error.name} ${error.message}`))) {
-      throw new Error("Сервер Битрикс24 не ответил вовремя. Проверьте доступность портала и повторите попытку.");
+      throw new PublicRequestError("Сервер Битрикс24 не ответил вовремя. Проверьте доступность портала и повторите попытку.");
     }
-    throw new Error("Не удалось подключиться к Битрикс24. Проверьте интернет и доступность портала.");
+    throw new PublicRequestError("Не удалось подключиться к Битрикс24. Проверьте интернет и доступность портала.");
   }
   const payload = await response.json() as BitrixPayload;
   if (!response.ok || payload.error) throw new Error(`Битрикс24: ${payload.error_description ?? payload.error ?? `HTTP ${response.status}`}`);
@@ -503,7 +504,7 @@ function fieldMap() {
     project: process.env.BITRIX24_EMPLOYEE_PROJECT_FIELD?.trim() || "",
   };
   const missing = Object.entries(map).filter(([key, value]) => key !== "fullName" && !value).map(([key]) => key);
-  if (missing.length) throw new Error(`Не настроены поля Битрикс24: ${missing.join(", ")}.`);
+  if (missing.length) throw new PublicRequestError(`Не настроены поля Битрикс24: ${missing.join(", ")}.`);
   return map;
 }
 

@@ -1,4 +1,4 @@
-
+import { requestErrorResponse } from "../../apiErrors.ts";
 
 export function unauthorized() {
   return Response.json({ error: "Требуется вход в систему." }, { status: 401 });
@@ -27,5 +27,5 @@ export function placementErrorResponse(error: unknown, fallback: string) {
   if (error instanceof PlacementRequestError) {
     return Response.json({ error: error.message, code: error.code, ...error.details }, { status: error.status });
   }
-  return Response.json({ error: error instanceof Error ? error.message : fallback }, { status: 400 });
+  return requestErrorResponse(error, fallback, "data.mutation");
 }

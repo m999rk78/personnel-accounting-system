@@ -1,3 +1,5 @@
+import { PublicRequestError } from "../../requestErrors.ts";
+import { requestErrorResponse } from "../../apiErrors.ts";
 import { getAuthUser } from "../../auth";
 import { accessibleProjectIds, canAccessProject, canViewAllProjects, hasRestrictedProjectAccess } from "../../roles";
 import { hasPermission, hasReportStatusPermission, type PermissionResource } from "../../permissionModel";
@@ -34,10 +36,10 @@ export async function handleGET(request: Request) {
     if (!canAccessProject(authUser, siteId)) return forbidden();
     const responsibleUserId = authUser.role === "foreman" ? authUser.id : undefined;
     const workDate = url.searchParams.get("date") ?? todayInMoscow();
-    if (!validDate(workDate)) throw new Error("Некорректная дата отчёта.");
+    if (!validDate(workDate)) throw new PublicRequestError("Некорректная дата отчёта.");
     const rangeStart = url.searchParams.get("rangeStart") ?? workDate;
     const rangeEnd = url.searchParams.get("rangeEnd") ?? workDate;
-    if (!validDate(rangeStart) || !validDate(rangeEnd) || rangeStart > rangeEnd) throw new Error("Некорректный диапазон дат отчёта.");
+    if (!validDate(rangeStart) || !validDate(rangeEnd) || rangeStart > rangeEnd) throw new PublicRequestError("Некорректный диапазон дат отчёта.");
     if (scope && scope !== "settings" && !canViewReports) return forbidden();
     if (scope === "carryover") {
       if (!canViewApproved) return Response.json({ sourceDate: null, entries: [] });
@@ -69,7 +71,7 @@ export async function handleGET(request: Request) {
     if (scope === "export-range") {
       if (!canViewApproved) return forbidden();
       const rangeDays = Math.floor((Date.parse(`${rangeEnd}T00:00:00Z`) - Date.parse(`${rangeStart}T00:00:00Z`)) / 86400000) + 1;
-      if (rangeDays > 366) throw new Error("Для выгрузки можно выбрать период не более 366 дней.");
+      if (rangeDays > 366) throw new PublicRequestError("Для выгрузки можно выбрать период не более 366 дней.");
       const entries = await placementEntriesForRangeStatement(siteId, rangeStart, rangeEnd, responsibleUserId).all();
       return Response.json({ entries: entries.results });
     }
@@ -260,6 +262,6 @@ export async function handleGET(request: Request) {
       bitrix24Cooldowns: hasPermission(authUser.permissions, "employees", "view") ? mapBitrix24Cooldowns(bitrix24ActionLimits.results as Bitrix24ActionLimitRow[]) : undefined,
     });
   } catch (error) {
-    return Response.json({ error: error instanceof Error ? error.message : "Не удалось загрузить данные." }, { status: 500 });
+    return requestErrorResponse(error, "Не удалось загрузить данные.", "data.read");
   }
 }

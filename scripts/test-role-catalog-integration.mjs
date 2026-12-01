@@ -4,12 +4,14 @@ import { readFile } from "node:fs/promises";
 import { randomUUID } from "node:crypto";
 import pg from "pg";
 import ts from "typescript";
+import { resolveSecurityTestImports } from "./lib/resolve-security-test-imports.mjs";
 const hostname = process.env.DATABASE_URL ? new URL(process.env.DATABASE_URL).hostname : process.env.PGHOST;
 assert.ok(["localhost", "127.0.0.1", "::1", "[::1]"].includes(hostname), "Only a loopback PostgreSQL fixture is permitted.");
 process.env.NODE_ENV = "production"; process.env.DATABASE_RUNTIME_BOOTSTRAP = "false";
 const dataUrl = source => `data:text/javascript;base64,${Buffer.from(source).toString("base64")}`;
 const transpile = source => ts.transpileModule(source, { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext } }).outputText;
-const clientSource = transpile(await readFile(new URL("../db/client.ts", import.meta.url), "utf8")).replaceAll('"pg"', JSON.stringify(import.meta.resolve("pg")));
+let clientSource = transpile(await readFile(new URL("../db/client.ts", import.meta.url), "utf8")).replaceAll('"pg"', JSON.stringify(import.meta.resolve("pg")));
+clientSource = resolveSecurityTestImports(clientSource, new URL("../db/client.ts", import.meta.url));
 const { PostgresDatabase, PostgresStatement } = await import(dataUrl(clientSource));
 const pool = new pg.Pool({ ...(process.env.DATABASE_URL ? { connectionString: process.env.DATABASE_URL } : {}), ssl: false, max: 1, connectionTimeoutMillis: 5000 });
 const connection = await pool.connect(), database = new PostgresDatabase(pool);
@@ -23,6 +25,7 @@ let roleSource = transpile(await readFile(new URL("../app/customRolesServer.ts",
 roleSource = roleSource.replaceAll('"../db/client"', JSON.stringify(dataUrl("export function getDatabase(){throw new Error('A fixture executor is required')};")))
   .replaceAll('"./customRoles.ts"', JSON.stringify(new URL("../app/customRoles.ts", import.meta.url).href))
   .replaceAll('"./permissionModel.ts"', JSON.stringify(new URL("../app/permissionModel.ts", import.meta.url).href));
+roleSource = resolveSecurityTestImports(roleSource, new URL("../app/customRolesServer.ts", import.meta.url));
 const roles = await import(dataUrl(roleSource));
 try {
   await connection.query("BEGIN");

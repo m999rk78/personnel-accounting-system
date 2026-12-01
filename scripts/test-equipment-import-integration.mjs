@@ -4,6 +4,7 @@ import { readFile } from "node:fs/promises";
 import { randomUUID } from "node:crypto";
 import pg from "pg";
 import ts from "typescript";
+import { resolveSecurityTestImports } from "./lib/resolve-security-test-imports.mjs";
 import { equipmentExcelName } from "../app/equipmentExcel.ts";
 import { importEquipmentEntries } from "../app/equipmentImportServer.ts";
 import { equipmentTimesheetUnitsStatement } from "../app/equipmentTimesheetUnits.ts";
@@ -11,7 +12,8 @@ import { equipmentTimesheetUnitsStatement } from "../app/equipmentTimesheetUnits
 const hostname = process.env.DATABASE_URL ? new URL(process.env.DATABASE_URL).hostname : process.env.PGHOST;
 assert.ok(["localhost", "127.0.0.1", "::1", "[::1]"].includes(hostname), "Use a loopback PostgreSQL database.");
 const source = await readFile(new URL("../db/client.ts", import.meta.url), "utf8");
-const code = ts.transpileModule(source, { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext } }).outputText.replaceAll('"pg"', JSON.stringify(import.meta.resolve("pg")));
+let code = ts.transpileModule(source, { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext } }).outputText.replaceAll('"pg"', JSON.stringify(import.meta.resolve("pg")));
+code = resolveSecurityTestImports(code, new URL("../db/client.ts", import.meta.url));
 const { PostgresDatabase, PostgresStatement } = await import(`data:text/javascript;base64,${Buffer.from(code).toString("base64")}`);
 const pool = new pg.Pool({ ...(process.env.DATABASE_URL ? { connectionString: process.env.DATABASE_URL } : {}), ssl: false, max: 1, connectionTimeoutMillis: 5000 });
 const connection = await pool.connect();

@@ -118,8 +118,11 @@ test("revocation failure rolls back both user status and previously revoked sess
   h.controls.failInvitationRevocation = true;
   const before = structuredClone(h.db.state);
   const response = await h.remove(3);
-  assert.equal(response.status, 400);
-  assert.match((await response.json()).error, /revocation failure/);
+  assert.equal(response.status, 500);
+  const payload = await response.json();
+  assert.equal(payload.code, "INTERNAL_ERROR");
+  assert.match(payload.requestId, /^[0-9a-f-]{36}$/i);
+  assert.doesNotMatch(JSON.stringify(payload), /revocation failure/);
   assert.deepEqual(h.db.state, before);
 });
 

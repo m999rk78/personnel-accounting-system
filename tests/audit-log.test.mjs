@@ -23,7 +23,7 @@ test("records successful mutations in a server-side audit trail", async () => {
   assert.match(helper, /bitrix\.employee\.delete/);
   assert.match(helper, /bitrix\.difference\.acknowledge/);
   assert.match(helper, /bitrix\.difference\.acknowledge_selected/);
-  assert.match(helper, /Audit write failed/);
+  assert.match(helper, /logServerError\("audit\.write", error\)/);
   assert.match(dataApi, /withAuditTrail\(request, handlePOST\)/);
   assert.match(dataApi, /withAuditTrail\(request, handlePATCH\)/);
   assert.match(dataApi, /withAuditTrail\(request, handleDELETE\)/);

@@ -80,8 +80,11 @@ test("a later permission persistence error rolls back already saved project gran
   const before=structuredClone(h.db.state);
   h.db.failPermissionResource("equipment_report");
   const response=await h.route.POST(accessRequest({userId:3,projectAccess:{mode:"all",siteIds:[]},permissions:rolePermissionTemplate("superadmin"),canViewPendingReports:true}));
-  assert.equal(response.status,400);
-  assert.match((await response.json()).error,/Injected permission persistence failure/);
+  assert.equal(response.status,500);
+  const payload=await response.json();
+  assert.equal(payload.code,"INTERNAL_ERROR");
+  assert.match(payload.requestId,/^[0-9a-f-]{36}$/i);
+  assert.doesNotMatch(JSON.stringify(payload),/Injected permission persistence failure/);
   assert.deepEqual(h.db.state,before);
   assert.ok(h.db.attemptedWrites.some(write=>write.sql.startsWith("INSERT INTO user_project_access (")&&write.values[1]===1));
 });

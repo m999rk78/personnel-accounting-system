@@ -1,3 +1,4 @@
+import { PublicRequestError } from "../../requestErrors.ts";
 import { type EmployeeAvailabilityStatus, type BitrixEmployeeSnapshot, normalizeBitrixText, fetchBitrixEmployeeSnapshot, isBitrixCentralOfficeEmployee, selectLinkedBitrixEmployeesForReview } from "../../bitrix24Sync";
 import { env } from "./context";
 
@@ -26,14 +27,14 @@ export function projectOverrides() {
   const raw = process.env.BITRIX24_PROJECT_MAP?.trim();
   if (!raw) return {} as Record<string, string>;
   let parsed: unknown;
-  try { parsed = JSON.parse(raw); } catch { throw new Error("BITRIX24_PROJECT_MAP должен содержать корректный JSON-объект."); }
-  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error("BITRIX24_PROJECT_MAP должен быть JSON-объектом.");
+  try { parsed = JSON.parse(raw); } catch { throw new PublicRequestError("BITRIX24_PROJECT_MAP должен содержать корректный JSON-объект."); }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new PublicRequestError("BITRIX24_PROJECT_MAP должен быть JSON-объектом.");
   return Object.fromEntries(Object.entries(parsed).map(([key, value]) => [normalizeBitrixText(key), String(value)]));
 }
 
 export async function synchronizeBitrixEmployees() {
   if (process.env.BITRIX24_SYNC_ENABLED !== "true") {
-    throw new Error("Применение данных Битрикс24 отключено. После проверки подключения установите BITRIX24_SYNC_ENABLED=true.");
+    throw new PublicRequestError("Применение данных Битрикс24 отключено. После проверки подключения установите BITRIX24_SYNC_ENABLED=true.");
   }
   const rootDb = env.DB;
   const startedAt = new Date().toISOString();
@@ -41,13 +42,13 @@ export async function synchronizeBitrixEmployees() {
   const runId = Number(runResult.meta.last_row_id);
   try {
     const sourceSnapshot = await fetchBitrixEmployeeSnapshot();
-    if (!sourceSnapshot.length) throw new Error("Битрикс24 вернул пустой список сотрудников. Изменения не применены.");
+    if (!sourceSnapshot.length) throw new PublicRequestError("Битрикс24 вернул пустой список сотрудников. Изменения не применены.");
     const sourceById = new Map(sourceSnapshot.filter((employee) => employee.bitrix24Id).map((employee) => [employee.bitrix24Id, employee]));
     const officeIds = new Set(sourceSnapshot.filter(isBitrixCentralOfficeEmployee).map(employee => employee.bitrix24Id).filter(Boolean));
     const nonOfficeSource = sourceSnapshot.filter(employee => !isBitrixCentralOfficeEmployee(employee) && !officeIds.has(employee.bitrix24Id));
     return await rootDb.transaction(async (db) => {
     const lock = await db.prepare("SELECT pg_try_advisory_xact_lock(hashtext('personnel-bitrix24-employee-sync')) AS locked").first<{ locked: boolean }>();
-    if (!lock?.locked) throw new Error("Актуализация из Битрикс24 уже выполняется. Дождитесь её завершения.");
+    if (!lock?.locked) throw new PublicRequestError("Актуализация из Битрикс24 уже выполняется. Дождитесь её завершения.");
     const [sitesResult, positionsResult, existingResult, manualEmployeesResult, profileVersionsResult] = await db.readBatch([
       db.prepare("SELECT id, name, code FROM sites WHERE active = 1"),
       db.prepare("SELECT employment_type AS employmentType, department, position FROM position_catalog WHERE active = 1"),
@@ -70,7 +71,7 @@ export async function synchronizeBitrixEmployees() {
       .map(employee => employee.bitrix24Id));
     const ordinarySource = nonOfficeSource.filter(employee => !awaitingOfficeReturnIds.has(employee.bitrix24Id));
     const snapshot = selectLinkedBitrixEmployeesForReview(ordinarySource, existingByBitrixId.keys());
-    if (!snapshot.length) throw new Error("По настроенным стадиям и объектам не найдено ни одного сотрудника. Изменения не применены.");
+    if (!snapshot.length) throw new PublicRequestError("По настроенным стадиям и объектам не найдено ни одного сотрудника. Изменения не применены.");
     const profileVersionEmployeeIds = new Set((profileVersionsResult.results as Array<{ employeeId: number }>).map((version) => version.employeeId));
     const manualNames = new Set((manualEmployeesResult.results as Array<{ fullName: string }>).map((employee) => normalizeBitrixText(employee.fullName)));
     const seen = new Set<string>();
@@ -250,7 +251,7 @@ export async function synchronizeBitrixEmployees() {
     });
   } catch (error) {
     await rootDb.prepare("UPDATE employee_sync_runs SET status = 'failed', completed_at = CURRENT_TIMESTAMP, error_text = ? WHERE id = ?")
-      .bind(error instanceof Error ? error.message : "Неизвестная ошибка синхронизации", runId).run();
+      .bind(error instanceof PublicRequestError ? error.message : "Внутренняя ошибка синхронизации. Подробности доступны администратору по журналу ошибок.", runId).run();
     throw error;
   }
 }

@@ -1,11 +1,11 @@
-import { assertSameOrigin, clearSessionCookie, revokeSession } from "../../../auth";
+import { assertSameOrigin, authErrorResponse, clearSessionCookie, revokeSession } from "../../../auth";
 
 export async function POST(request: Request) {
   try {
     assertSameOrigin(request);
     await revokeSession(request);
-    return Response.json({ ok: true }, { headers: { "Set-Cookie": clearSessionCookie(request) } });
-  } catch {
-    return Response.json({ error: "Не удалось завершить сеанс." }, { status: 400 });
+    return Response.json({ ok: true }, { headers: { "Set-Cookie": clearSessionCookie(request), "Cache-Control": "no-store" } });
+  } catch (error) {
+    return authErrorResponse(error, "Не удалось завершить сеанс.", "auth.logout");
   }
 }

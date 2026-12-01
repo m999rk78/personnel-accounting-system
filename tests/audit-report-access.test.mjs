@@ -17,6 +17,11 @@ async function load(path, replacements) {
   let code = ts.transpileModule(await readFile(new URL(path, import.meta.url), "utf8"), {
     compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext },
   }).outputText;
+  for (const prefix of ["./", "../../"]) {
+    for (const helper of ["apiErrors", "requestBody"]) {
+      code = code.replaceAll(JSON.stringify(`${prefix}${helper}.ts`), JSON.stringify(new URL(`../app/${helper}.ts`, import.meta.url).href));
+    }
+  }
   for (const [from, to] of Object.entries(replacements)) code = code.replaceAll(JSON.stringify(from), JSON.stringify(to));
   return import(moduleUrl(code));
 }

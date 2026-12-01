@@ -1,3 +1,5 @@
+import { PublicRequestError } from "../../requestErrors.ts";
+import { logServerError } from "../../apiErrors.ts";
 import { createHash } from "node:crypto";
 import { type BitrixEmployeeSnapshot, selectBitrixEmployeesForImport, selectLinkedBitrixEmployeesForReview, type BitrixLinkLocalEmployee, suggestBitrixEmployeeLinks, suggestArchivedBitrixEmployeeLinks, compareBitrixEmployees, bitrixOfficeTransferDirection, type BitrixOfficeTransferDirection, isBitrixCentralOfficeEmployee, normalizeBitrixText, observeLegacyTerminalBitrixDuplicates, type EmployeeAvailabilityStatus } from "../../bitrix24Sync";
 import { bitrixReviewUpdateIds } from "../../bitrixReviewSelection";
@@ -18,7 +20,7 @@ function officeTransferFingerprint(source: BitrixEmployeeSnapshot, direction: Bi
 
 function assertBitrixEmployeeNotInCentralOffice(sourceSnapshot: BitrixEmployeeSnapshot[], bitrix24Id: string) {
   if (sourceSnapshot.some(employee => employee.bitrix24Id === bitrix24Id && isBitrixCentralOfficeEmployee(employee))) {
-    throw new Error("Сотрудник относится к подразделению «Центр. офис» и не участвует в сверке сотрудников площадки.");
+    throw new PublicRequestError("Сотрудник относится к подразделению «Центр. офис» и не участвует в сверке сотрудников площадки.");
   }
 }
 
@@ -345,28 +347,28 @@ export async function createBitrixEmployee(sourceSnapshot: BitrixEmployeeSnapsho
   const positionId = asPositiveInteger(payload.positionId);
   const projectSiteId = payload.projectSiteId == null ? null : asPositiveInteger(payload.projectSiteId);
   if (!bitrix24Id || !positionId || (payload.projectSiteId != null && !projectSiteId)) {
-    throw new Error("Выберите должность и объект сотрудника.");
+    throw new PublicRequestError("Выберите должность и объект сотрудника.");
   }
 
   assertBitrixEmployeeNotInCentralOffice(sourceSnapshot, bitrix24Id);
   const source = selectBitrixEmployeesForImport(sourceSnapshot).find((employee) => employee.bitrix24Id === bitrix24Id);
-  if (!source) throw new Error("Карточка Битрикс24 не найдена среди сотрудников выбранных стадий и проектов.");
-  if (!source.fullName.trim()) throw new Error("В карточке Битрикс24 не заполнено ФИО сотрудника.");
+  if (!source) throw new PublicRequestError("Карточка Битрикс24 не найдена среди сотрудников выбранных стадий и проектов.");
+  if (!source.fullName.trim()) throw new PublicRequestError("В карточке Битрикс24 не заполнено ФИО сотрудника.");
   if (source.availabilityStatus === "dismissed" || source.availabilityStatus === "deleted" || source.availabilityStatus === "blacklisted") {
-    throw new Error("Уволенного или удалённого сотрудника нельзя добавить в активный справочник.");
+    throw new PublicRequestError("Уволенного или удалённого сотрудника нельзя добавить в активный справочник.");
   }
 
   const position = await env.DB.prepare(`SELECT employment_type AS "employmentType", department, position
     FROM position_catalog WHERE id = ? AND active = 1`).bind(positionId).first<{ employmentType: string; department: string; position: string }>();
-  if (!position) throw new Error("Выбранная должность не найдена или уже удалена.");
+  if (!position) throw new PublicRequestError("Выбранная должность не найдена или уже удалена.");
   await validateEmployeeDirectoryValues(position.employmentType, position.department, position.position, projectSiteId);
 
   const localEmployees = await env.DB.prepare(`SELECT id, bitrix24_id AS "bitrix24Id", full_name AS "fullName"
     FROM employees WHERE active = 1 OR bitrix24_id IS NOT NULL`).all<{ id: number; bitrix24Id: string | null; fullName: string }>();
   const linked = localEmployees.results.find((employee) => employee.bitrix24Id === bitrix24Id);
-  if (linked) throw new Error(`Карточка Битрикс24 уже связана с сотрудником «${linked.fullName}».`);
+  if (linked) throw new PublicRequestError(`Карточка Битрикс24 уже связана с сотрудником «${linked.fullName}».`);
   const sameName = localEmployees.results.find((employee) => normalizeBitrixText(employee.fullName) === normalizeBitrixText(source.fullName));
-  if (sameName) throw new Error(`Сотрудник «${sameName.fullName}» уже есть в системе. Используйте сопоставление, чтобы не создавать дубль.`);
+  if (sameName) throw new PublicRequestError(`Сотрудник «${sameName.fullName}» уже есть в системе. Используйте сопоставление, чтобы не создавать дубль.`);
 
   const createdAt = new Date().toISOString();
   const availabilityStatus: EmployeeAvailabilityStatus = projectSiteId
@@ -380,7 +382,7 @@ export async function createBitrixEmployee(sourceSnapshot: BitrixEmployeeSnapsho
       .bind(bitrix24Id, source.stageName, availabilityStatus, source.sourceUpdatedAt, createdAt, source.fullName,
         position.employmentType, position.department, position.position, projectSiteId).run();
     const id = Number(result.meta.last_row_id);
-    if (!id) throw new Error("Не удалось определить созданного сотрудника.");
+    if (!id) throw new PublicRequestError("Не удалось определить созданного сотрудника.");
     await db.batch([
       db.prepare(`INSERT INTO employee_profile_versions
         (employee_id, full_name, employment_type, department, position, bitrix24_stage, valid_from, source)
@@ -412,7 +414,7 @@ async function resolveBitrixEmployeeSites(source: BitrixEmployeeSnapshot) {
     const siteId = byKey.get(normalizeBitrixText(target));
     return siteId ? [siteId] : [];
   }))];
-  if (!siteIds.length) throw new Error("В карточке Битрикс24 не указан объект, известный нашей системе. Сначала настройте соответствие проекта.");
+  if (!siteIds.length) throw new PublicRequestError("В карточке Битрикс24 не указан объект, известный нашей системе. Сначала настройте соответствие проекта.");
   return siteIds;
 }
 
@@ -452,16 +454,16 @@ async function archiveTerminalBitrixEmployeeRecord(source: BitrixEmployeeSnapsho
         }
       }
     }
-    if (!current) throw new Error("Связанная карточка сотрудника изменилась. Выполните проверку ещё раз.");
+    if (!current) throw new PublicRequestError("Связанная карточка сотрудника изменилась. Выполните проверку ещё раз.");
     if (current.availabilityStatus === "blacklisted" && status !== "blacklisted") {
-      throw new Error("Сотрудник находится в чёрном списке. Снять запрет на повторный приём можно только отдельной кадровой корректировкой.");
+      throw new PublicRequestError("Сотрудник находится в чёрном списке. Снять запрет на повторный приём можно только отдельной кадровой корректировкой.");
     }
-    if (current.active !== 1) throw new Error("Сотрудник уже архивирован. Выполните проверку ещё раз.");
+    if (current.active !== 1) throw new PublicRequestError("Сотрудник уже архивирован. Выполните проверку ещё раз.");
     const updatedAt = new Date().toISOString();
     const saved = await db.prepare(`UPDATE employees SET bitrix24_stage = ?, availability_status = ?, active = 0, site_id = NULL,
       bitrix24_updated_at = ?, last_synced_at = ?, sync_error = NULL, sync_miss_count = 0
       WHERE id = ? AND active = 1 AND bitrix24_id IS NOT DISTINCT FROM ?`).bind(source.stageName, status, source.sourceUpdatedAt, updatedAt, employeeId, expectedLink).run();
-    if (saved.meta.changes !== 1) throw new Error("Карточка сотрудника изменилась или уже архивирована. Выполните проверку ещё раз.");
+    if (saved.meta.changes !== 1) throw new PublicRequestError("Карточка сотрудника изменилась или уже архивирована. Выполните проверку ещё раз.");
     const statements = [db.prepare(`UPDATE employee_project_assignments SET active = 0, end_date = COALESCE(end_date, CURRENT_DATE)
       WHERE employee_id = ? AND active = 1`).bind(employeeId)];
     if (current.bitrix24Stage !== source.stageName) {
@@ -492,11 +494,11 @@ async function archiveTerminalBitrixEmployeeRecord(source: BitrixEmployeeSnapsho
 async function requireOfficeTransferConfirmation(db: DatabaseExecutor, source: BitrixEmployeeSnapshot,
   current: BitrixLinkRecord & { hasProjectHistory?: boolean }, direction: BitrixOfficeTransferDirection, fingerprint: string) {
   if (bitrixOfficeTransferDirection(source, current) !== direction || officeTransferFingerprint(source, direction) !== fingerprint) {
-    throw new Error("Перевод сотрудника изменился в Битрикс24. Выполните сверку заново.");
+    throw new PublicRequestError("Перевод сотрудника изменился в Битрикс24. Выполните сверку заново.");
   }
   const warning = await db.prepare(`SELECT fingerprint FROM bitrix24_employee_check_states
     WHERE employee_id = ? AND status = 'mismatch' AND acknowledged_at IS NULL FOR UPDATE`).bind(current.id).first<{ fingerprint: string }>();
-  if (warning?.fingerprint !== fingerprint) throw new Error("Подтверждение перевода устарело. Выполните сверку заново.");
+  if (warning?.fingerprint !== fingerprint) throw new PublicRequestError("Подтверждение перевода устарело. Выполните сверку заново.");
 }
 
 async function moveBitrixEmployeeToCentralOffice(source: BitrixEmployeeSnapshot, employeeId: number, fingerprint: string) {
@@ -506,13 +508,13 @@ async function moveBitrixEmployeeToCentralOffice(source: BitrixEmployeeSnapshot,
       EXISTS (SELECT 1 FROM employee_project_assignments a WHERE a.employee_id = employees.id) AS "hasProjectHistory"
       FROM employees WHERE id = ? AND bitrix24_id = ? FOR UPDATE`).bind(employeeId, source.bitrix24Id)
       .first<BitrixLinkRecord & { hasProjectHistory: boolean }>();
-    if (!current) throw new Error("Связанная карточка сотрудника изменилась. Выполните сверку заново.");
+    if (!current) throw new PublicRequestError("Связанная карточка сотрудника изменилась. Выполните сверку заново.");
     await requireOfficeTransferConfirmation(db, source, current, "to_office", fingerprint);
     const updatedAt = new Date().toISOString();
     const saved = await db.prepare(`UPDATE employees SET availability_status = 'central_office', active = 0, site_id = NULL,
       bitrix24_updated_at = ?, last_synced_at = ?, sync_error = NULL, sync_miss_count = 0
       WHERE id = ? AND active = 1 AND bitrix24_id = ?`).bind(source.sourceUpdatedAt, updatedAt, employeeId, source.bitrix24Id).run();
-    if (saved.meta.changes !== 1) throw new Error("Карточка сотрудника изменилась. Выполните сверку заново.");
+    if (saved.meta.changes !== 1) throw new PublicRequestError("Карточка сотрудника изменилась. Выполните сверку заново.");
     // Only close the project membership. Keep the identity and the field HR
     // profile; office HR data does not belong in the field catalogue.
     await db.batch([
@@ -534,19 +536,19 @@ async function updateBitrixEmployeeRecord(sourceSnapshot: BitrixEmployeeSnapshot
   if (transferFingerprint === undefined) assertBitrixEmployeeNotInCentralOffice(sourceSnapshot, bitrix24Id);
   const candidates = sourceSnapshot.filter(employee => employee.bitrix24Id === bitrix24Id);
   const source = candidates[0];
-  if (!source) throw new Error("Карточка сотрудника больше не найдена в Битрикс24.");
+  if (!source) throw new PublicRequestError("Карточка сотрудника больше не найдена в Битрикс24.");
   if (transferFingerprint !== undefined) {
-    if (candidates.length !== 1) throw new Error("Карточка Битрикс24 не определена однозначно. Выполните сверку заново.");
+    if (candidates.length !== 1) throw new PublicRequestError("Карточка Битрикс24 не определена однозначно. Выполните сверку заново.");
     if (isBitrixCentralOfficeEmployee(source)) return moveBitrixEmployeeToCentralOffice(source, employeeId, transferFingerprint);
-    if (source.availabilityStatus !== "on_site") throw new Error("Перевод сотрудника изменился в Битрикс24. Выполните сверку заново.");
+    if (source.availabilityStatus !== "on_site") throw new PublicRequestError("Перевод сотрудника изменился в Битрикс24. Выполните сверку заново.");
   }
   if (source.availabilityStatus === "blacklisted") return archiveTerminalBitrixEmployeeRecord(source, employeeId, bitrix24Id, mayArchiveLegacy ? sourceSnapshot : undefined);
   if (!source.fullName || !source.employmentType || !source.department || !source.position) {
-    throw new Error("В Битрикс24 не заполнены ФИО, тип, отдел или должность. Сначала заполните карточку Битрикс24.");
+    throw new PublicRequestError("В Битрикс24 не заполнены ФИО, тип, отдел или должность. Сначала заполните карточку Битрикс24.");
   }
-  if (source.availabilityStatus === "unknown") throw new Error(`Для стадии «${source.stageName || source.stageId}» не настроен статус сотрудника.`);
+  if (source.availabilityStatus === "unknown") throw new PublicRequestError(`Для стадии «${source.stageName || source.stageId}» не настроен статус сотрудника.`);
   if (source.availabilityStatus === "dismissed" || source.availabilityStatus === "deleted") {
-    throw new Error("Для уволенного или удалённого сотрудника используйте действие «Удалить» либо подтвердите предупреждение.");
+    throw new PublicRequestError("Для уволенного или удалённого сотрудника используйте действие «Удалить» либо подтвердите предупреждение.");
   }
   const siteIds = await resolveBitrixEmployeeSites(source);
   const primarySiteId = source.availabilityStatus === "on_site" ? siteIds[0] ?? null : null;
@@ -557,12 +559,12 @@ async function updateBitrixEmployeeRecord(sourceSnapshot: BitrixEmployeeSnapshot
       employment_type AS "employmentType", department, position, bitrix24_stage AS "bitrix24Stage",
       availability_status AS "availabilityStatus", active
       FROM employees WHERE id = ? FOR UPDATE`).bind(employeeId).first<BitrixLinkRecord & { bitrix24Stage: string }>();
-    if (!current || current.bitrix24Id !== bitrix24Id) throw new Error("Связанная карточка сотрудника изменилась. Выполните проверку ещё раз.");
+    if (!current || current.bitrix24Id !== bitrix24Id) throw new PublicRequestError("Связанная карточка сотрудника изменилась. Выполните проверку ещё раз.");
     if (transferFingerprint !== undefined) await requireOfficeTransferConfirmation(db, source, current, "to_site", transferFingerprint);
-    else if (!current.active) throw new Error("Сотрудник архивирован. Повторный приём требует отдельной кадровой корректировки.");
+    else if (!current.active) throw new PublicRequestError("Сотрудник архивирован. Повторный приём требует отдельной кадровой корректировки.");
     await validateEmployeeDirectoryValues(source.employmentType, source.department, source.position, null, db);
     const duplicate = await db.prepare("SELECT id FROM employees WHERE full_name = ? AND id <> ? AND active = 1").bind(source.fullName, employeeId).first();
-    if (duplicate) throw new Error(`Сотрудник с ФИО «${source.fullName}» уже существует. Обновление остановлено, чтобы не создать дубль.`);
+    if (duplicate) throw new PublicRequestError(`Сотрудник с ФИО «${source.fullName}» уже существует. Обновление остановлено, чтобы не создать дубль.`);
     const updatedAt = new Date().toISOString();
     const profileChanged = current.fullName !== source.fullName || current.employmentType !== source.employmentType
       || current.department !== source.department || current.position !== source.position || current.bitrix24Stage !== source.stageName;
@@ -573,7 +575,7 @@ async function updateBitrixEmployeeRecord(sourceSnapshot: BitrixEmployeeSnapshot
       sync_miss_count = 0, source = 'bitrix24', active = 1, site_id = ? WHERE id = ? AND ${activeCondition} AND bitrix24_id = ?`)
       .bind(source.fullName, source.employmentType, source.department, source.position, source.stageName,
         source.availabilityStatus, source.sourceUpdatedAt, updatedAt, primarySiteId, employeeId, bitrix24Id).run();
-    if (saved.meta.changes !== 1) throw new Error("Карточка сотрудника изменилась или уже архивирована. Выполните проверку ещё раз.");
+    if (saved.meta.changes !== 1) throw new PublicRequestError("Карточка сотрудника изменилась или уже архивирована. Выполните проверку ещё раз.");
     const statements = [];
     if (profileChanged || returning) {
       // Excel/manual cards have no initial profile version. Keep the old
@@ -620,9 +622,9 @@ async function updateBitrixEmployeeRecord(sourceSnapshot: BitrixEmployeeSnapshot
 export async function updateBitrixEmployee(sourceSnapshot: BitrixEmployeeSnapshot[], payload: UserPayload, { mayArchiveLegacy = false } = {}) {
   const employeeId = asPositiveInteger(payload.employeeId);
   const bitrix24Id = payload.bitrix24Id?.trim() ?? "";
-  if (!employeeId || !bitrix24Id) throw new Error("Сотрудник для изменения не указан.");
+  if (!employeeId || !bitrix24Id) throw new PublicRequestError("Сотрудник для изменения не указан.");
   const transferFingerprint = payload.officeTransferFingerprints?.[employeeId];
-  if (transferFingerprint !== undefined && typeof transferFingerprint !== "string") throw new Error("Некорректное подтверждение перевода.");
+  if (transferFingerprint !== undefined && typeof transferFingerprint !== "string") throw new PublicRequestError("Некорректное подтверждение перевода.");
   const updatedEmployee = await updateBitrixEmployeeRecord(sourceSnapshot, employeeId, bitrix24Id, mayArchiveLegacy, transferFingerprint);
   const updated = await buildBitrixInspection(sourceSnapshot);
   return { ...updated.response, updatedEmployee };
@@ -631,8 +633,8 @@ export async function updateBitrixEmployee(sourceSnapshot: BitrixEmployeeSnapsho
 export async function updateSelectedBitrixEmployees(sourceSnapshot: BitrixEmployeeSnapshot[], payload: UserPayload, { mayArchiveDismissed = false } = {}) {
   const employeeIds = [...new Set((Array.isArray(payload.employeeIds) ? payload.employeeIds : [])
     .map(asPositiveInteger).filter((id): id is number => Boolean(id)))];
-  if (!employeeIds.length) throw new Error("Не выбраны сотрудники для актуализации.");
-  if (employeeIds.length > 200) throw new Error("За один раз можно актуализировать не более 200 сотрудников.");
+  if (!employeeIds.length) throw new PublicRequestError("Не выбраны сотрудники для актуализации.");
+  if (employeeIds.length > 200) throw new PublicRequestError("За один раз можно актуализировать не более 200 сотрудников.");
   const rows = await env.DB.prepare(`SELECT e.id, e.full_name AS "fullName", e.bitrix24_id AS "bitrix24Id",
       check_state.status AS "checkStatus", check_state.acknowledged_at AS "acknowledgedAt"
     FROM employees e
@@ -674,20 +676,20 @@ export async function updateSelectedBitrixEmployees(sourceSnapshot: BitrixEmploy
     try {
       const transferFingerprint = payload.officeTransferFingerprints?.[employeeId];
       if (transferFingerprint === undefined) assertBitrixEmployeeNotInCentralOffice(sourceSnapshot, bitrix24Id);
-      else if (typeof transferFingerprint !== "string" || terminalStatus) throw new Error("Некорректное подтверждение перевода.");
+      else if (typeof transferFingerprint !== "string" || terminalStatus) throw new PublicRequestError("Некорректное подтверждение перевода.");
       if (terminalStatus === "dismissed" && !mayArchiveDismissed) {
-        throw new Error("Недостаточно прав для переноса уволенного сотрудника в архив.");
+        throw new PublicRequestError("Недостаточно прав для переноса уволенного сотрудника в архив.");
       }
       const source = sourceById.get(bitrix24Id);
       if (!source) {
-        throw new Error(source === null
+        throw new PublicRequestError(source === null
           ? "В Битрикс24 найдено несколько карточек с тем же ID. Изменения не применены."
           : "Карточка сотрудника больше не найдена в Битрикс24.");
       }
       const statusChanged = terminalStatus ? source.availabilityStatus !== terminalStatus
         : ["dismissed", "blacklisted", "deleted"].includes(source.availabilityStatus);
       if (statusChanged) {
-        throw new Error("Статус сотрудника в Битрикс24 изменился после проверки. Проверьте его ещё раз перед применением.");
+        throw new PublicRequestError("Статус сотрудника в Битрикс24 изменился после проверки. Проверьте его ещё раз перед применением.");
       }
       // ID Битрикс24 берётся из строки самого сотрудника, поэтому данные выбранных карточек не могут смешаться.
       updatedEmployees.push(terminalStatus
@@ -695,11 +697,12 @@ export async function updateSelectedBitrixEmployees(sourceSnapshot: BitrixEmploy
         : transferFingerprint !== undefined ? await updateBitrixEmployeeRecord(sourceSnapshot, row.id, bitrix24Id, false, transferFingerprint)
           : await updateBitrixEmployeeRecord(sourceSnapshot, row.id, bitrix24Id));
     } catch (error) {
-      failedEmployees.push({ id: row.id, name: row.fullName, error: error instanceof Error ? error.message : "Не удалось обновить сотрудника." });
+      if (!(error instanceof PublicRequestError)) logServerError("bitrix.employee-update", error);
+      failedEmployees.push({ id: row.id, name: row.fullName, error: error instanceof PublicRequestError ? error.message : "Не удалось обновить сотрудника." });
     }
   }
   if (!updatedEmployees.length) {
-    throw new Error(failedEmployees[0]?.error ?? "Не удалось актуализировать выбранных сотрудников.");
+    throw new PublicRequestError(failedEmployees[0]?.error ?? "Не удалось актуализировать выбранных сотрудников.");
   }
   const updated = await buildBitrixInspection(sourceSnapshot);
   return { ...updated.response, updatedEmployees, failedEmployees };
@@ -708,7 +711,7 @@ export async function updateSelectedBitrixEmployees(sourceSnapshot: BitrixEmploy
 export async function deleteBitrixEmployee(sourceSnapshot: BitrixEmployeeSnapshot[], payload: UserPayload) {
   const employeeId = asPositiveInteger(payload.employeeId);
   const bitrix24Id = payload.bitrix24Id?.trim() ?? "";
-  if (!employeeId || !bitrix24Id) throw new Error("Сотрудник для удаления не указан.");
+  if (!employeeId || !bitrix24Id) throw new PublicRequestError("Сотрудник для удаления не указан.");
   assertBitrixEmployeeNotInCentralOffice(sourceSnapshot, bitrix24Id);
   const source = sourceSnapshot.find((employee) => employee.bitrix24Id === bitrix24Id);
   if (source?.availabilityStatus === "dismissed") {
@@ -717,12 +720,12 @@ export async function deleteBitrixEmployee(sourceSnapshot: BitrixEmployeeSnapsho
     return { ...updated.response, deletedEmployee };
   }
   if (source && source.availabilityStatus !== "deleted") {
-    throw new Error("Карточка снова найдена среди действующих сотрудников Битрикс24. Удаление отменено — выполните проверку ещё раз.");
+    throw new PublicRequestError("Карточка снова найдена среди действующих сотрудников Битрикс24. Удаление отменено — выполните проверку ещё раз.");
   }
   const current = await env.DB.transaction(async (db) => {
     const employee = await db.prepare("SELECT full_name AS \"fullName\" FROM employees WHERE id = ? AND bitrix24_id = ? AND active = 1 FOR UPDATE")
       .bind(employeeId, bitrix24Id).first<{ fullName: string }>();
-    if (!employee) throw new Error("Сотрудник уже удалён или связь с Битрикс24 изменилась.");
+    if (!employee) throw new PublicRequestError("Сотрудник уже удалён или связь с Битрикс24 изменилась.");
     const deletedAt = new Date().toISOString();
     await db.batch([
       db.prepare("UPDATE employee_project_assignments SET active = 0, end_date = COALESCE(end_date, CURRENT_DATE) WHERE employee_id = ? AND active = 1").bind(employeeId),
@@ -742,26 +745,26 @@ export async function linkBitrixEmployees(sourceSnapshot: BitrixEmployeeSnapshot
     allowArchivedLink?: boolean; archiveLinkRevision?: string; autoLinkBitrixIds?: unknown; archiveTransferLinks?: unknown;
   } = {}) {
   const hasBulkSelection = autoLinkBitrixIds !== undefined || archiveTransferLinks !== undefined;
-  if (hasBulkSelection && requestedLinks !== undefined) throw new Error("Выберите один способ сопоставления: вручную или по отмеченным карточкам.");
+  if (hasBulkSelection && requestedLinks !== undefined) throw new PublicRequestError("Выберите один способ сопоставления: вручную или по отмеченным карточкам.");
   let selectedIds: string[] | undefined;
   if (autoLinkBitrixIds !== undefined) {
     if (!Array.isArray(autoLinkBitrixIds) || !autoLinkBitrixIds.length
       || autoLinkBitrixIds.some(id => typeof id !== "string" || !id || id.trim() !== id)) {
-      throw new Error("Отметьте карточки с точным совпадением для сопоставления.");
+      throw new PublicRequestError("Отметьте карточки с точным совпадением для сопоставления.");
     }
     selectedIds = [...new Set<string>(autoLinkBitrixIds)];
   }
   const selectedTransfers: Array<{ bitrix24Id: string; employeeId: number }> = [];
   if (archiveTransferLinks !== undefined) {
-    if (!Array.isArray(archiveTransferLinks) || !archiveTransferLinks.length) throw new Error("Отметьте карточки для переноса связи.");
+    if (!Array.isArray(archiveTransferLinks) || !archiveTransferLinks.length) throw new PublicRequestError("Отметьте карточки для переноса связи.");
     for (const pair of archiveTransferLinks) {
       if (!pair || typeof pair.bitrix24Id !== "string" || !pair.bitrix24Id || pair.bitrix24Id.trim() !== pair.bitrix24Id
         || typeof pair.employeeId !== "number" || !Number.isSafeInteger(pair.employeeId) || pair.employeeId <= 0) {
-        throw new Error("Проверьте выбранные карточки для переноса связи.");
+        throw new PublicRequestError("Проверьте выбранные карточки для переноса связи.");
       }
       selectedTransfers.push({ bitrix24Id: pair.bitrix24Id, employeeId: pair.employeeId });
     }
-    if (!allowArchivedLink) throw new Error("Подтвердите перенос связи с архивной карточки.");
+    if (!allowArchivedLink) throw new PublicRequestError("Подтвердите перенос связи с архивной карточки.");
   }
   const inspection = await buildBitrixInspection(sourceSnapshot);
   const sourceById = new Map(inspection.snapshot.map((employee) => [employee.bitrix24Id, employee]));
@@ -771,7 +774,7 @@ export async function linkBitrixEmployees(sourceSnapshot: BitrixEmployeeSnapshot
     ? [[suggestion.bitrix24Id, suggestion] as const] : []));
   if (allowArchivedLink) {
     if (!archiveLinkRevision || archiveLinkRevision !== inspection.response.archiveLinkRevision) {
-      throw new Error("Кандидаты для сопоставления изменились. Выполните проверку Битрикс24 ещё раз.");
+      throw new PublicRequestError("Кандидаты для сопоставления изменились. Выполните проверку Битрикс24 ещё раз.");
     }
     for (const source of sourceSnapshot) if (archiveSuggestions.has(source.bitrix24Id)) sourceById.set(source.bitrix24Id, source);
   }
@@ -779,14 +782,14 @@ export async function linkBitrixEmployees(sourceSnapshot: BitrixEmployeeSnapshot
   const availableTransfers = new Map(inspection.response.archiveTransferOptions.map(({ bitrix24Id, employeeId }) => [bitrix24Id, employeeId]));
   for (const pair of selectedTransfers) {
     if (availableTransfers.get(pair.bitrix24Id) !== pair.employeeId) {
-      throw new Error("Отмеченные пары для переноса связи изменились. Выполните проверку Битрикс24 ещё раз.");
+      throw new PublicRequestError("Отмеченные пары для переноса связи изменились. Выполните проверку Битрикс24 ещё раз.");
     }
   }
   const links = hasBulkSelection
     ? [...(selectedIds ?? []).map(bitrix24Id => {
       const suggestion = safeByBitrixId.get(bitrix24Id);
-      if (!suggestion) throw new Error("Отмеченные совпадения изменились. Выполните проверку Битрикс24 ещё раз.");
-      if (archiveSuggestions.has(bitrix24Id) && !allowArchivedLink) throw new Error("Подтвердите перенос связи с архивной карточки.");
+      if (!suggestion) throw new PublicRequestError("Отмеченные совпадения изменились. Выполните проверку Битрикс24 ещё раз.");
+      if (archiveSuggestions.has(bitrix24Id) && !allowArchivedLink) throw new PublicRequestError("Подтвердите перенос связи с архивной карточки.");
       return { bitrix24Id, employeeId: suggestion.employeeIds[0] ?? null };
     }), ...selectedTransfers]
     : requestedLinks?.length
@@ -799,17 +802,17 @@ export async function linkBitrixEmployees(sourceSnapshot: BitrixEmployeeSnapshot
   const prepared = links.map((link) => {
     const source = sourceById.get(link.bitrix24Id);
     const local = link.employeeId ? localById.get(link.employeeId) : null;
-    if (!source) throw new Error("Карточка Битрикс24 не найдена среди сотрудников выбранных стадий и проектов.");
-    if (["dismissed", "deleted", "blacklisted"].includes(source.availabilityStatus)) throw new Error("Уволенную или находящуюся в чёрном списке карточку нельзя связывать с активным сотрудником.");
-    if (!local) throw new Error("Сотрудник для сопоставления не найден.");
+    if (!source) throw new PublicRequestError("Карточка Битрикс24 не найдена среди сотрудников выбранных стадий и проектов.");
+    if (["dismissed", "deleted", "blacklisted"].includes(source.availabilityStatus)) throw new PublicRequestError("Уволенную или находящуюся в чёрном списке карточку нельзя связывать с активным сотрудником.");
+    if (!local) throw new PublicRequestError("Сотрудник для сопоставления не найден.");
     const alreadyLinked = linkedByBitrixId.get(source.bitrix24Id);
     const archived = allowArchivedLink && alreadyLinked?.active === 0 && archiveSuggestions.get(source.bitrix24Id)?.employeeIds.includes(local.id)
       ? alreadyLinked : null;
-    if (alreadyLinked && !archived) throw new Error(`Карточка Битрикс24 уже связана с сотрудником «${alreadyLinked.fullName}».`);
+    if (alreadyLinked && !archived) throw new PublicRequestError(`Карточка Битрикс24 уже связана с сотрудником «${alreadyLinked.fullName}».`);
     if (local.bitrix24Id || ["blacklisted", "dismissed", "deleted"].includes(local.availabilityStatus)) {
-      throw new Error(`Карточка «${local.fullName}» больше недоступна для сопоставления. Обновите результаты проверки.`);
+      throw new PublicRequestError(`Карточка «${local.fullName}» больше недоступна для сопоставления. Обновите результаты проверки.`);
     }
-    if (bitrixIds.has(source.bitrix24Id) || employeeIds.has(local.id)) throw new Error("Одна карточка не может участвовать в нескольких сопоставлениях.");
+    if (bitrixIds.has(source.bitrix24Id) || employeeIds.has(local.id)) throw new PublicRequestError("Одна карточка не может участвовать в нескольких сопоставлениях.");
     bitrixIds.add(source.bitrix24Id);
     employeeIds.add(local.id);
     return { source, local, archived };
@@ -828,7 +831,7 @@ export async function linkBitrixEmployees(sourceSnapshot: BitrixEmployeeSnapshot
       const current = currentById.get(expected.id);
       return !current || (["active", "bitrix24Id", "availabilityStatus", "fullName", "employmentType", "department", "position"] as const)
         .some(field => current[field] !== expected[field]);
-    })) throw new Error(stale);
+    })) throw new PublicRequestError(stale);
     if (transfers.length) {
       const released = await db.prepare(`UPDATE employees AS employee SET bitrix24_id = NULL
         FROM unnest(?::integer[], ?::text[]) AS link(employee_id, bitrix_id)
@@ -836,13 +839,13 @@ export async function linkBitrixEmployees(sourceSnapshot: BitrixEmployeeSnapshot
           AND NOT EXISTS (SELECT 1 FROM bitrix24_employee_check_states check_state WHERE check_state.employee_id = employee.id
             AND check_state.status IN ('dismissed_in_bitrix', 'blacklisted_in_bitrix'))`)
         .bind(transfers.map(item => item.archivedEmployeeId), transfers.map(item => item.bitrix24Id)).run();
-      if (released.meta.changes !== transfers.length) throw new Error(stale);
+      if (released.meta.changes !== transfers.length) throw new PublicRequestError(stale);
     }
     const attached = await db.prepare(`UPDATE employees AS employee SET bitrix24_id = link.bitrix_id
       FROM unnest(?::integer[], ?::text[]) AS link(employee_id, bitrix_id)
       WHERE employee.id = link.employee_id AND employee.active = 1 AND employee.bitrix24_id IS NULL`)
       .bind(prepared.map(item => item.local.id), prepared.map(item => item.source.bitrix24Id)).run();
-    if (attached.meta.changes !== prepared.length) throw new Error(stale);
+    if (attached.meta.changes !== prepared.length) throw new PublicRequestError(stale);
     return attached.meta.changes;
   });
   const updated = await buildBitrixInspection(sourceSnapshot);

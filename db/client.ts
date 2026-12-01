@@ -1,3 +1,4 @@
+import { logServerError } from "../app/apiErrors.ts";
 import { Pool, type PoolClient, type QueryResult, type QueryResultRow, types } from "pg";
 
 export type DatabaseResult<T = Record<string, unknown>> = {
@@ -275,7 +276,7 @@ export function getDatabase() {
     connectionTimeoutMillis: 10_000,
     keepAlive: true,
   });
-  pool.on("error", (error) => console.warn("PostgreSQL idle client error:", error.message));
+  pool.on("error", (error) => logServerError("database.idle-client", error));
   globals.personnelPool = pool;
   globals.personnelDatabase = new PostgresDatabase(pool);
   return globals.personnelDatabase;

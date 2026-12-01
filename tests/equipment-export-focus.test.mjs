@@ -20,6 +20,7 @@ const compiled = ts.transpileModule(code, { compilerOptions: { target: ts.Script
 
 const unit = id => ({ id, organization: "Организация", equipmentType: "Кран", brand: "Марка", model: String(id), registrationNumber: `ГРЗ-${id}` });
 const monthData = date => ({
+  month: date.slice(0, 7),
   units: [unit(7), unit(8)],
   entries: [7, 8, 9].map(equipmentId => ({ ...unit(equipmentId), equipmentId, workDate: date, hours: 8, subworkTypeName: "Работа" })),
   marks: [7, 8, 9].map(equipmentId => ({ equipmentId, workDate: date, productiveHours: 4, downtimeHours: 2, note: "", updatedBy: "Инженер" })),
@@ -40,14 +41,21 @@ async function expandPreview(equipmentIds) {
     periodText: (start, end) => `${start} — ${end}`, excelFileName: () => "Табель.xlsx",
     fetch: async url => {
       requests.push(url);
-      const month = new URL(url, "http://localhost").searchParams.get("month");
-      return { ok: true, json: async () => months[month] };
+      const query = new URL(url, "http://localhost").searchParams;
+      assert.equal(query.get("startMonth"), "2026-11");
+      assert.equal(query.get("endMonth"), "2026-12");
+      assert.equal(query.get("siteId"), "1");
+      assert.equal(query.get("view"), "timesheet");
+      assert.equal(query.get("section"), "month");
+      assert.equal(query.get("scope"), "project");
+      assert.equal(query.has("month"), false);
+      return { ok: true, json: async () => ({ months: Object.values(months) }) };
     },
   };
   const loadRange = new Function(...Object.keys(environment), `${compiled}\nreturn loadExportRange;`)(...Object.values(environment));
   await loadRange("2026-11-30", "2026-12-01");
   assert.deepEqual(errors, []);
-  assert.equal(requests.length, 2);
+  assert.equal(requests.length, 1, "The complete date range must use one consistent server snapshot");
   assert.equal(results.length, 1);
   assert.deepEqual(months, before, "A scoped export must not mutate the complete month data");
   return results[0];

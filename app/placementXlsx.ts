@@ -1,4 +1,5 @@
 import { parsePersonnelImportDate } from "./personnelImportDates.ts";
+import { createXlsxImportBudget, inspectXlsxXml, readBoundedXlsxStream, XlsxImportLimitError, type XlsxImportBudget } from "./xlsxImportLimits.ts";
 
 type CellValue = string | number;
 
@@ -568,7 +569,8 @@ export function createEquipmentTimesheetXlsx(siteName: string, monthLabel: strin
 
 type ZipPart = { method: number; checksum: number; size: number; compressedSize: number; dataOffset: number };
 
-function readZipParts(buffer: ArrayBuffer) {
+function readZipParts(buffer: ArrayBuffer, budget: XlsxImportBudget) {
+  budget.file(buffer.byteLength);
   const view = new DataView(buffer);
   const invalid = () => new Error("Файл не является корректным XLSX. Используйте книгу Excel в формате .xlsx.");
   const inBounds = (offset: number, length: number) => offset >= 0 && length >= 0 && offset + length <= buffer.byteLength;
@@ -579,7 +581,12 @@ function readZipParts(buffer: ArrayBuffer) {
   if (eocd < earliest) throw invalid();
   if (view.getUint16(eocd + 4, true) || view.getUint16(eocd + 6, true)) throw invalid();
   const entries = view.getUint16(eocd + 10, true);
-  let offset = view.getUint32(eocd + 16, true);
+  budget.archive(entries);
+  if (entries !== view.getUint16(eocd + 8, true)) throw invalid();
+  const directoryStart = view.getUint32(eocd + 16, true);
+  const directoryEnd = directoryStart + view.getUint32(eocd + 12, true);
+  if (directoryEnd !== eocd) throw invalid();
+  let offset = directoryStart;
   const parts = new Map<string, ZipPart>();
   for (let index = 0; index < entries; index += 1) {
     if (!inBounds(offset, 46) || view.getUint32(offset, true) !== 0x02014b50) throw invalid();
@@ -593,24 +600,33 @@ function readZipParts(buffer: ArrayBuffer) {
     const commentLength = view.getUint16(offset + 32, true);
     const localOffset = view.getUint32(offset + 42, true);
     if (flags & 1) throw new Error("Книга XLSX защищена паролем. Сохраните копию без пароля для импорта.");
+    budget.part(size);
     if (!inBounds(offset + 46, nameLength + extraLength + commentLength) || !inBounds(localOffset, 30) || view.getUint32(localOffset, true) !== 0x04034b50) throw invalid();
     const name = decoder.decode(new Uint8Array(buffer, offset + 46, nameLength));
-    const dataOffset = localOffset + 30 + view.getUint16(localOffset + 26, true) + view.getUint16(localOffset + 28, true);
-    if (!inBounds(dataOffset, compressedSize)) throw invalid();
+    const localNameLength = view.getUint16(localOffset + 26, true);
+    const dataOffset = localOffset + 30 + localNameLength + view.getUint16(localOffset + 28, true);
+    if (!name || name.length > 1_024 || parts.has(name) || !inBounds(dataOffset, compressedSize) || dataOffset + compressedSize > directoryStart) throw invalid();
+    if (view.getUint16(localOffset + 8, true) !== method || decoder.decode(new Uint8Array(buffer, localOffset + 30, localNameLength)) !== name) throw invalid();
     parts.set(name, { method, checksum, size, compressedSize, dataOffset });
     offset += 46 + nameLength + extraLength + commentLength;
   }
+  if (offset !== directoryEnd) throw invalid();
   return async (name: string) => {
     const part = parts.get(name);
     if (!part) return null;
     const compressed = new Uint8Array(buffer, part.dataOffset, part.compressedSize);
     let bytes: Uint8Array;
-    if (part.method === 0) bytes = compressed;
+    if (part.method === 0) {
+      if (part.compressedSize !== part.size) throw invalid();
+      budget.expanded(compressed.byteLength);
+      bytes = compressed;
+    }
     else if (part.method === 8) {
       try {
         const stream = new Blob([compressed.slice().buffer]).stream().pipeThrough(new DecompressionStream("deflate-raw" as CompressionFormat));
-        bytes = new Uint8Array(await new Response(stream).arrayBuffer());
-      } catch {
+        bytes = await readBoundedXlsxStream(stream, part.size, budget);
+      } catch (error) {
+        if (error instanceof XlsxImportLimitError) throw error;
         throw new Error("Не удалось распаковать XLSX. Пересохраните файл в Excel и попробуйте снова.");
       }
     } else throw new Error("Этот способ сжатия XLSX пока не поддерживается.");
@@ -627,26 +643,35 @@ function elementsByLocalName(container: Document | Element, name: string) {
   return Array.from(container.getElementsByTagNameNS("*", name));
 }
 
-function parseXml(parser: DOMParser, source: string, label = "структуру XLSX") {
+function parseXml(parser: DOMParser, source: string, budget: XlsxImportBudget, label = "структуру XLSX") {
+  inspectXlsxXml(source, budget);
   const document = parser.parseFromString(source, "application/xml");
   if (elementsByLocalName(document, "parsererror").length) throw new Error(`Не удалось прочитать ${label}.`);
   return document;
 }
 
-function spreadsheetString(container: Element) {
-  return elementsByLocalName(container, "t").filter((node) => {
+function spreadsheetString(container: Element, budget: XlsxImportBudget) {
+  let encodedLength = 0;
+  const value = elementsByLocalName(container, "t").filter((node) => {
     // Pronunciation guides are not part of the visible value of an Excel cell.
     for (let parent = node.parentElement; parent && parent !== container; parent = parent.parentElement) if (parent.localName === "rPh") return false;
     return true;
-  }).map((node) => node.textContent ?? "").join("").replace(/_x([0-9a-f]{4})_/gi, (_, code: string) => String.fromCharCode(parseInt(code, 16)));
+  }).map((node) => {
+    const text = node.textContent ?? "";
+    encodedLength += text.length;
+    // Excel's _xHHHH_ escape takes seven characters per visible character.
+    if (encodedLength > budget.limits.stringCharacters * 7) throw new XlsxImportLimitError(`более ${budget.limits.stringCharacters} символов в ячейке`);
+    return text;
+  }).join("").replace(/_x([0-9a-f]{4})_/gi, (_, code: string) => String.fromCharCode(parseInt(code, 16)));
+  return budget.text(value, false);
 }
 
 type WorksheetRow = { values: Map<number, string>; number: number; errors: Map<number, string> };
 
-function readIntegerPaddingFormats(parser: DOMParser, source: string | null) {
+function readIntegerPaddingFormats(parser: DOMParser, source: string | null, budget: XlsxImportBudget) {
   const result = new Map<number, number>();
   if (!source) return result;
-  const styles = parseXml(parser, source, "форматы ячеек XLSX");
+  const styles = parseXml(parser, source, budget, "форматы ячеек XLSX");
   const formats = new Map(elementsByLocalName(styles, "numFmt").map((format) => [Number(format.getAttribute("numFmtId")), format.getAttribute("formatCode") ?? ""]));
   const cellFormats = elementsByLocalName(styles, "cellXfs")[0];
   if (!cellFormats) return result;
@@ -654,17 +679,21 @@ function readIntegerPaddingFormats(parser: DOMParser, source: string | null) {
     const code = formats.get(Number(format.getAttribute("numFmtId"))) ?? "";
     // Interpret only the unambiguous integer mask. Date, decimal, conditional
     // and other custom formats retain their raw value for the import contract.
-    if (format.getAttribute("applyNumberFormat") !== "0" && /^0{2,}$/.test(code)) result.set(index, code.length);
+    if (format.getAttribute("applyNumberFormat") !== "0" && /^0{2,}$/.test(code)) {
+      budget.text(code, false);
+      result.set(index, code.length);
+    }
   });
   return result;
 }
 
-function readWorksheetRows(document: Document, shared: string[], integerPadding: Map<number, number>) {
+function readWorksheetRows(document: Document, shared: string[], integerPadding: Map<number, number>, budget: XlsxImportBudget) {
   let previousRow = 0;
   return elementsByLocalName(document, "row").map((row): WorksheetRow => {
     const values = new Map<number, string>();
     const errors = new Map<number, string>();
     const number = Number(row.getAttribute("r")) || previousRow + 1;
+    if (!Number.isSafeInteger(number) || number < 1 || number > 1_048_576) throw new Error("Некорректный номер строки в XLSX.");
     previousRow = number;
     let previousColumn = -1;
     for (const cellNode of elementsByLocalName(row, "c")) {
@@ -672,6 +701,7 @@ function readWorksheetRows(document: Document, shared: string[], integerPadding:
       let column = 0;
       if (lettersOnly) for (const character of lettersOnly.toUpperCase()) column = column * 26 + character.charCodeAt(0) - 64;
       column = lettersOnly ? column - 1 : previousColumn + 1;
+      if (!Number.isSafeInteger(column) || column < 0 || column >= 16_384) throw new Error(`Строка Excel ${number}: некорректный номер столбца.`);
       previousColumn = column;
       const type = cellNode.getAttribute("t");
       const valueNode = elementsByLocalName(cellNode, "v")[0];
@@ -680,13 +710,13 @@ function readWorksheetRows(document: Document, shared: string[], integerPadding:
       if (type === "e") errors.set(column, `Ошибка формулы Excel (${raw || "неизвестная ошибка"}). Исправьте ячейку перед импортом.`);
       else if (elementsByLocalName(cellNode, "f").length && !valueNode && !inline) errors.set(column, "У формулы нет рассчитанного значения. Откройте и сохраните книгу в Excel перед импортом.");
       if (type === "s" && (raw.trim() === "" || !Number.isInteger(Number(raw)) || shared[Number(raw)] === undefined)) errors.set(column, "Повреждена ссылка на текст ячейки в XLSX.");
-      let value = type === "inlineStr" ? (inline ? spreadsheetString(inline) : "") : type === "s" ? shared[Number(raw)] ?? "" : raw.replace(/_x([0-9a-f]{4})_/gi, (_, code: string) => String.fromCharCode(parseInt(code, 16)));
+      let value = type === "inlineStr" ? (inline ? spreadsheetString(inline, budget) : "") : type === "s" ? shared[Number(raw)] ?? "" : raw.replace(/_x([0-9a-f]{4})_/gi, (_, code: string) => String.fromCharCode(parseInt(code, 16)));
       const padding = integerPadding.get(Number(cellNode.getAttribute("s") ?? 0));
       const numeric = Number(raw);
       if ((!type || type === "n") && padding && raw.trim() && Number.isSafeInteger(numeric)) {
         value = `${numeric < 0 ? "-" : ""}${String(Math.abs(numeric)).padStart(padding, "0")}`;
       }
-      values.set(column, value);
+      values.set(column, budget.text(value));
     }
     return { values, number, errors };
   });
@@ -706,27 +736,29 @@ function resolvePart(base: string, target: string) {
 }
 
 async function readWorkbook(file: File) {
-  const readPart = readZipParts(await file.arrayBuffer());
+  const budget = createXlsxImportBudget();
+  budget.file(file.size);
+  const readPart = readZipParts(await file.arrayBuffer(), budget);
   const parser = new DOMParser();
   const packageRelationsXml = await readPart("_rels/.rels");
-  const packageRelations = packageRelationsXml ? elementsByLocalName(parseXml(parser, packageRelationsXml), "Relationship") : [];
+  const packageRelations = packageRelationsXml ? elementsByLocalName(parseXml(parser, packageRelationsXml, budget), "Relationship") : [];
   const officeDocument = packageRelations.find((relation) => relation.getAttribute("Type")?.endsWith("/officeDocument") && relation.getAttribute("TargetMode") !== "External");
   const workbookPath = officeDocument ? resolvePart("", officeDocument.getAttribute("Target") ?? "") : "xl/workbook.xml";
   const workbookXml = await readPart(workbookPath);
   if (!workbookXml) throw new Error("В файле нет книги Excel. Используйте формат .xlsx.");
-  const workbook = parseXml(parser, workbookXml, "настройки книги XLSX");
+  const workbook = parseXml(parser, workbookXml, budget, "настройки книги XLSX");
   const date1904 = /^(1|true)$/i.test(elementsByLocalName(workbook, "workbookPr")[0]?.getAttribute("date1904") ?? "");
   const slash = workbookPath.lastIndexOf("/");
   const relationPath = `${workbookPath.slice(0, slash + 1)}_rels/${workbookPath.slice(slash + 1)}.rels`;
   const relationsXml = await readPart(relationPath);
   if (!relationsXml) throw new Error("В файле нет связей с листами Excel.");
-  const relations = elementsByLocalName(parseXml(parser, relationsXml), "Relationship").filter((relation) => relation.getAttribute("TargetMode") !== "External");
+  const relations = elementsByLocalName(parseXml(parser, relationsXml, budget), "Relationship").filter((relation) => relation.getAttribute("TargetMode") !== "External");
   const sharedRelation = relations.find((relation) => relation.getAttribute("Type")?.endsWith("/sharedStrings"));
   const sharedXml = await readPart(sharedRelation ? resolvePart(workbookPath, sharedRelation.getAttribute("Target") ?? "") : "xl/sharedStrings.xml");
   const stylesRelation = relations.find((relation) => relation.getAttribute("Type")?.endsWith("/styles"));
   const stylesXml = await readPart(stylesRelation ? resolvePart(workbookPath, stylesRelation.getAttribute("Target") ?? "") : "xl/styles.xml");
-  const integerPadding = readIntegerPaddingFormats(parser, stylesXml);
-  const shared = sharedXml ? elementsByLocalName(parseXml(parser, sharedXml, "текст ячеек XLSX"), "si").map(spreadsheetString) : [];
+  const integerPadding = readIntegerPaddingFormats(parser, stylesXml, budget);
+  const shared = sharedXml ? elementsByLocalName(parseXml(parser, sharedXml, budget, "текст ячеек XLSX"), "si").map((item) => budget.text(spreadsheetString(item, budget))) : [];
   const sheets: Array<{ name: string; path: string }> = [];
   for (const sheet of elementsByLocalName(workbook, "sheet")) {
     const relationId = Array.from(sheet.attributes).find((attribute) => attribute.localName === "id")?.value;
@@ -740,7 +772,7 @@ async function readWorkbook(file: File) {
     async readSheet(sheet: { name: string; path: string }) {
       const source = await readPart(sheet.path);
       if (!source) throw new Error(`В файле отсутствует лист «${sheet.name}».`);
-      return readWorksheetRows(parseXml(parser, source), shared, integerPadding);
+      return readWorksheetRows(parseXml(parser, source, budget), shared, integerPadding, budget);
     },
   };
 }

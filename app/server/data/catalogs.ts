@@ -1,3 +1,4 @@
+import { PublicRequestError } from "../../requestErrors.ts";
 import { type AuthUser } from "../../auth";
 import { accessibleProjectIds, isUserRole, visibleUserProjectAccess } from "../../roles";
 import { loadCustomRole } from "../../customRolesServer";
@@ -47,11 +48,11 @@ export async function validateEmployeeDirectoryValues(employmentType: string, de
   ];
   if (projectSiteId) statements.push(db.prepare("SELECT id FROM sites WHERE id = ? AND active = 1").bind(projectSiteId));
   const refs = await db.batch(statements);
-  if (!refs[0].results.length) throw new Error(`Значение «${employmentType}» не относится к столбцу «Тип».`);
-  if (!refs[1].results.length) throw new Error(`Значение «${department}» не относится к столбцу «Отдел».`);
-  if (!refs[2].results.length) throw new Error(`Значение «${position}» не относится к столбцу «Должность».`);
-  if (!refs[3].results.length) throw new Error("Сочетание типа, отдела и должности отсутствует в справочнике должностей.");
-  if (projectSiteId && !refs[4]?.results.length) throw new Error("Выбранный проект не найден или уже закрыт.");
+  if (!refs[0].results.length) throw new PublicRequestError(`Значение «${employmentType}» не относится к столбцу «Тип».`);
+  if (!refs[1].results.length) throw new PublicRequestError(`Значение «${department}» не относится к столбцу «Отдел».`);
+  if (!refs[2].results.length) throw new PublicRequestError(`Значение «${position}» не относится к столбцу «Должность».`);
+  if (!refs[3].results.length) throw new PublicRequestError("Сочетание типа, отдела и должности отсутствует в справочнике должностей.");
+  if (projectSiteId && !refs[4]?.results.length) throw new PublicRequestError("Выбранный проект не найден или уже закрыт.");
 }
 
 export function employeeCatalogStatement(user: AuthUser, includeFormer = false) {
@@ -110,7 +111,7 @@ export async function usersWithProjectAccess(rows: Record<string, unknown>[], ob
     if (!isUserRole(row.role)) return null;
     const customRoleId = asPositiveInteger(row.customRoleId);
     const customRole = customRoleId ? await loadCustomRole(customRoleId) : null;
-    if (customRoleId && (!customRole || customRole.baseRole !== row.role)) throw new Error("Пользовательская роль недоступна.");
+    if (customRoleId && (!customRole || customRole.baseRole !== row.role)) throw new PublicRequestError("Пользовательская роль недоступна.");
     const user = { ...row, role: row.role, assignedSiteId: asPositiveInteger(row.assignedSiteId), customRoleId,
       customRoleName: customRole?.name ?? null,
       ...await loadUserProjectAccess({ id: Number(row.id), role: row.role, assignedSiteId: asPositiveInteger(row.assignedSiteId), customRoleId }) };
@@ -122,20 +123,20 @@ export async function resolveUserRole(payload: UserPayload, db: Pick<ReturnType<
   const preserve = payload.customRoleId === undefined && previous && (payload.role === undefined || payload.role === previous.role);
   const requestedId = preserve ? previous.customRoleId : payload.customRoleId;
   let customRoleId = requestedId === undefined || requestedId === null ? null : asPositiveInteger(requestedId);
-  if (requestedId !== undefined && requestedId !== null && (!customRoleId || customRoleId > 2147483647)) throw new Error("Выберите роль из списка.");
+  if (requestedId !== undefined && requestedId !== null && (!customRoleId || customRoleId > 2147483647)) throw new PublicRequestError("Выберите роль из списка.");
   let customRole = customRoleId ? await loadCustomRole(customRoleId, db) : null;
   const legacyKey = payload.role ?? previous?.role;
   if (!customRoleId && (legacyKey === "foreman" || legacyKey === "engineer" || legacyKey === "viewer")) {
     const managed = await db.prepare("SELECT id, active FROM custom_roles WHERE legacy_role_key = ?").bind(legacyKey).first<{ id: number; active: number }>();
     if (managed) {
-      if (!managed.active) throw new Error("Эта роль удалена. Выберите действующую роль из справочника.");
+      if (!managed.active) throw new PublicRequestError("Эта роль удалена. Выберите действующую роль из справочника.");
       customRoleId = managed.id;
       customRole = await loadCustomRole(managed.id, db);
     }
   }
-  if (customRoleId && !customRole) throw new Error("Выбранная роль не найдена. Обновите список ролей.");
-  if (customRole && payload.role !== undefined && payload.role !== customRole.baseRole) throw new Error("Настройки выбранной роли изменились. Выберите роль повторно.");
+  if (customRoleId && !customRole) throw new PublicRequestError("Выбранная роль не найдена. Обновите список ролей.");
+  if (customRole && payload.role !== undefined && payload.role !== customRole.baseRole) throw new PublicRequestError("Настройки выбранной роли изменились. Выберите роль повторно.");
   const role = customRole?.baseRole ?? payload.role ?? previous?.role;
-  if (!isUserRole(role)) throw new Error("Выберите роль из списка.");
+  if (!isUserRole(role)) throw new PublicRequestError("Выберите роль из списка.");
   return { role, customRoleId };
 }

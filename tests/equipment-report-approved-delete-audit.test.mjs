@@ -29,6 +29,9 @@ let code = ts.transpileModule(await readFile(new URL("../app/auditLog.ts", impor
   compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext },
 }).outputText;
 code = code.replaceAll('"../db/client"', JSON.stringify(boundaryUrl)).replaceAll('"./auth"', JSON.stringify(boundaryUrl));
+for (const helper of ["apiErrors", "requestBody"]) {
+  code = code.replaceAll(JSON.stringify(`./${helper}.ts`), JSON.stringify(new URL(`../app/${helper}.ts`, import.meta.url).href));
+}
 const { withAuditTrail } = await import(asModule(code));
 const boundary = await import(boundaryUrl);
 const payload = { action: "delete-approved-rows", siteId: 7, rows: [

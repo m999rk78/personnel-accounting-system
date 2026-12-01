@@ -1,3 +1,5 @@
+import { readRequestText } from "../../requestBody.ts";
+import { unexpectedErrorResponse } from "../../apiErrors.ts";
 import { getDatabase } from "../../../db/client";
 import { assertSameOrigin, getAuthUser } from "../../auth";
 import { MAX_EQUIPMENT_DRAFT_BYTES, EquipmentReportDraftBufferError } from "../../equipmentReportDraftBuffer";
@@ -5,8 +7,7 @@ import { assertEquipmentReportDraftBufferAccess, ensureEquipmentReportDraftBuffe
 
 function failureResponse(error: unknown) {
   if (error instanceof EquipmentReportDraftBufferError) return Response.json({ error: error.message, code: error.code, details: error.details }, { status: error.status });
-  console.error("Equipment draft buffer failed", error);
-  return Response.json({ error: "Не удалось сохранить черновик. Изменения остаются в браузере." }, { status: 500 });
+  return unexpectedErrorResponse(error, "Не удалось сохранить черновик. Изменения остаются в браузере.", "equipment-draft.request");
 }
 
 export async function GET(request: Request) {
@@ -29,7 +30,7 @@ export async function PUT(request: Request) {
     let payload: unknown;
     try {
       if (Number(request.headers.get("content-length") ?? 0) > MAX_EQUIPMENT_DRAFT_BYTES) throw new EquipmentReportDraftBufferError("Черновик слишком большой для автосохранения.", 413, "DRAFT_BUFFER_TOO_LARGE");
-      const raw = await request.text();
+      const raw = await readRequestText(request, MAX_EQUIPMENT_DRAFT_BYTES, () => new EquipmentReportDraftBufferError("Черновик слишком большой для автосохранения.", 413, "DRAFT_BUFFER_TOO_LARGE"));
       if (new TextEncoder().encode(raw).byteLength > MAX_EQUIPMENT_DRAFT_BYTES) throw new EquipmentReportDraftBufferError("Черновик слишком большой для автосохранения.", 413, "DRAFT_BUFFER_TOO_LARGE");
       payload = JSON.parse(raw);
     } catch (error) {

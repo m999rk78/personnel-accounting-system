@@ -1,4 +1,5 @@
 import { getDatabase } from "../../../db/client";
+import { requestErrorResponse } from "../../apiErrors.ts";
 import { getAuthUser } from "../../auth";
 import { hasPermission } from "../../permissionModel";
 import { validPersonnelReportDate } from "../../personnelReportWorkflow";
@@ -49,7 +50,6 @@ export async function GET(request: Request) {
     const rows = await (groupBy === "day" ? readStatisticsByDay : readStatisticsRows)(db, siteId, kind, ...range);
     return Response.json({ rows }, { headers: { "Cache-Control": "private, no-store" } });
   } catch (error) {
-    console.error("Statistics request failed", error);
-    return Response.json({ error: "Не удалось загрузить статистику." }, { status: 500 });
+    return requestErrorResponse(error, "Не удалось загрузить статистику.", "statistics.read");
   }
 }

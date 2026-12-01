@@ -1,3 +1,4 @@
+import { PublicRequestError } from "./requestErrors.ts";
 import { getDatabase, type PostgresDatabase } from "../db/client";
 import { accessibleProjectIds, defaultProjectAccess, isUserRole, type ProjectAccess, type ProjectAccessUser, type UserRole } from "./roles.ts";
 
@@ -46,12 +47,12 @@ export async function ensureUserProjectAccessSchema(db = getDatabase()) {
 }
 
 export function normalizeProjectAccess(input: unknown): ProjectAccess {
-  if (!input || typeof input !== "object" || Array.isArray(input)) throw new Error("Укажите доступ к проектам.");
+  if (!input || typeof input !== "object" || Array.isArray(input)) throw new PublicRequestError("Укажите доступ к проектам.");
   const value = input as { mode?: unknown; siteIds?: unknown };
   if (value.mode === "all") return { mode: "all", siteIds: [] };
   if (value.mode !== "selected" || !Array.isArray(value.siteIds) || value.siteIds.length > 10000
     || value.siteIds.some(id => typeof id !== "number" || !Number.isSafeInteger(id) || id < 1 || id > 2147483647)) {
-    throw new Error("Выберите действующие проекты из списка.");
+    throw new PublicRequestError("Выберите действующие проекты из списка.");
   }
   return { mode: "selected", siteIds: [...new Set(value.siteIds as number[])].sort((a, b) => a - b) };
 }
@@ -73,14 +74,14 @@ export async function saveUserProjectAccess(userId: number, input: UserProjectAc
   const persist = async (db: Executor) => {
     const user = await db.prepare(`SELECT id, CASE WHEN role = 'admin' THEN 'engineer' WHEN role = 'office' THEN 'superadmin' ELSE role END AS role,
       assigned_site_id AS assignedSiteId, custom_role_id AS customRoleId FROM app_users WHERE id = ? AND active = 1 FOR UPDATE`).bind(userId).first<ProjectUser>();
-    if (!user || !isUserRole(user.role)) throw new Error("Пользователь не найден.");
+    if (!user || !isUserRole(user.role)) throw new PublicRequestError("Пользователь не найден.");
     const previous = await loadUserProjectAccess(user, db);
     const projectAccess = user.role === "superadmin" ? { mode: "all" as const, siteIds: [] }
       : input.projectAccess === undefined ? previous.projectAccess : normalizeProjectAccess(input.projectAccess);
-    if (input.canViewPendingReports !== undefined && typeof input.canViewPendingReports !== "boolean") throw new Error("Укажите доступ к черновикам и отчётам на проверке.");
+    if (input.canViewPendingReports !== undefined && typeof input.canViewPendingReports !== "boolean") throw new PublicRequestError("Укажите доступ к черновикам и отчётам на проверке.");
     if (projectAccess.mode === "selected" && projectAccess.siteIds.length) {
       const sites = await db.prepare("SELECT id FROM sites WHERE id = ANY(?::integer[]) AND active = 1 FOR SHARE").bind(projectAccess.siteIds).all<{ id: number }>();
-      if (sites.results.length !== projectAccess.siteIds.length) throw new Error("Один из выбранных проектов не найден или архивирован. Обновите список проектов.");
+      if (sites.results.length !== projectAccess.siteIds.length) throw new PublicRequestError("Один из выбранных проектов не найден или архивирован. Обновите список проектов.");
     }
     const canViewPendingReports = user.role !== "viewer" ? true : input.canViewPendingReports === undefined ? previous.canViewPendingReports : input.canViewPendingReports as boolean;
     await db.prepare(`INSERT INTO user_project_access (user_id, all_projects, can_view_pending_reports, updated_by_user_id, updated_at)

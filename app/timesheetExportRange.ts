@@ -19,6 +19,7 @@ export type PersonnelTimesheetMonthData = {
 };
 
 export type EquipmentTimesheetMonthData = {
+  month?: string;
   units: Array<{ id: number; organization: string; equipmentType: string; brand: string; model: string; registrationNumber: string }>;
   entries: Array<{
     equipmentId: number;
