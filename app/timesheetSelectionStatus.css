@@ -9,7 +9,19 @@
   font-variant-numeric: tabular-nums;
   line-height: inherit;
   white-space: nowrap;
+  container-type: inline-size;
 }
 
 .timesheet-selection-status output { min-width: 0; overflow: hidden; color: #785314; text-overflow: ellipsis; white-space: nowrap; }
 .timesheet-selection-status strong { color: #27272a; font-weight: 750; }
+
+/* The first frozen region may contain only №. Keep the sum at the table's
+   left edge without extending over the neighbouring daily totals. */
+.timesheet-table tfoot .timesheet-summary-label:has(.timesheet-selection-status) { padding-inline: 8px !important; }
+.timesheet-table tfoot .timesheet-summary-label[colspan="1"]:has(.timesheet-selection-status output) { padding-inline: 4px !important; }
+@container (max-width: 90px) {
+  .timesheet-selection-status .timesheet-selection-caption { display: none; }
+}
+@container (max-width: 40px) {
+  .timesheet-selection-status .timesheet-selection-unit { display: none; }
+}

@@ -93,6 +93,7 @@ for (const kind of ["workers", "equipment"]) {
     const groups = result.filter(cell => cell.props.className?.includes("timesheet-summary-label"));
     assert.equal(groups.reduce((sum, group) => sum + group.props.colSpan, 0), v.metadataCount);
     assert.equal(groups.filter(group => group.props.children === "Итого по дням").length, 1, "The label occurs once even when metadata splits into several regions");
+    assert.equal(groups[0].props.children, "Итого по дням", "The label starts at the leading metadata edge, not the largest region");
     const rightGroup = groups.find(group => group.props["data-timesheet-pin"] === "right");
     assert.equal(rightGroup.props.colSpan, 2);
     assert.equal(rightGroup.props.style["--timesheet-cell-right"], `var(--timesheet-right-${kind === "workers" ? "fullName" : "organization"}, 0px)`);
@@ -101,6 +102,23 @@ for (const kind of ["workers", "equipment"]) {
       assert.equal(output.get(id).props.children, `sum-${id}`);
       assert.equal(output.get(id).props.title, `hint-${id}`);
     }
+  });
+}
+
+for (const kind of ["workers", "equipment"]) {
+  test(`${kind}: footer label stays in the first metadata region even when a later region is larger`, () => {
+    const pins = kind === "workers" ? { department: null, fullName: null, position: null }
+      : { equipment: null, organization: null };
+    const v = view(kind, pins);
+    const result = list(arrangeTimesheetFooter(footer(v), v));
+    assert.equal(trackCount(result), v.columns.length);
+    const groups = result.filter(cell => cell.props.className?.includes("timesheet-summary-label"));
+    assert.equal(groups[0].props["data-timesheet-column-id"], "number");
+    assert.equal(groups[0].props.children, "Итого по дням");
+    assert.ok(groups.slice(1).every(group => group.props.children === null));
+    assert.equal(groups[0].props["data-timesheet-pin"], "left");
+    assert.equal(groups[1].props["data-timesheet-pin"], "none");
+    for (const id of v.sourceIds.slice(v.metadataCount)) assert.equal(byId(result).get(id).props.children, `sum-${id}`);
   });
 }
 

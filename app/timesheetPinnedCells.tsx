@@ -78,7 +78,11 @@ export function arrangeTimesheetFooter(children: ReactNode, view: ColumnView) {
     while (index < view.columns.length && metadata.has(view.columns[index].id) && side(view.columns[index]) === pin) index++;
     groups.push({ start, end: index });
   }
-  const labelGroup = [...groups].sort((a, b) => (b.end - b.start) - (a.end - a.start))[0];
+  // The totals/selection label belongs at the leading metadata edge, not in
+  // whichever frozen region happens to contain the most metadata columns.
+  // Keep the regions separate so their numeric neighbours still scroll/pin
+  // exactly like the corresponding header and body tracks.
+  const labelGroup = groups[0];
   const output: ReactNode[] = [];
   for (let index = 0; index < view.columns.length;) {
     const column = view.columns[index];

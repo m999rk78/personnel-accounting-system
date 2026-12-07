@@ -92,11 +92,25 @@ test("existing totals label shows the selection sum without reserving another fo
   assert.doesNotMatch(empty, /<output|Сумма:/);
   const fractional = renderToStaticMarkup(React.createElement(SelectionStatus, { summary: { sum: 0.1 + 0.2, count: 2 } }));
   assert.match(fractional, /aria-label="Сумма выделенных часов"/);
-  assert.match(fractional, /0,3 ч/);
+  assert.match(fractional, /class="timesheet-selection-caption">Сумма: <\/span>/);
+  assert.match(fractional, /0,3<span class="timesheet-selection-unit"> ч<\/span>/);
   assert.doesNotMatch(fractional, /0000000000/);
   const zero = renderToStaticMarkup(React.createElement(SelectionStatus, { summary: { sum: 0, count: 1 } }));
-  assert.match(zero, /0 ч/);
+  assert.match(zero, /Сумма выделенных часов: 0 ч/);
   assert.match(zero, /Ячеек: 1/);
   const negative = renderToStaticMarkup(React.createElement(SelectionStatus, { summary: { sum: -1.25, count: 1 } }));
-  assert.match(negative, /-1,25 ч/);
+  assert.match(negative, /Сумма выделенных часов: -1,25 ч/);
+});
+
+test("selected metadata stays clipped and discrepancy styles cannot reintroduce red frames", async () => {
+  const css = await readFile(new URL("../app/globals.css", import.meta.url), "utf8");
+  const rules = [...css.matchAll(/([^{}]+)\{([^{}]*)\}/g)];
+  const mismatchRules = rules.filter(([, selector]) => /td\.mismatch/.test(selector));
+  assert.ok(mismatchRules.length >= 2);
+  for (const [, selector, declarations] of mismatchRules) {
+    assert.doesNotMatch(declarations, /(?:box-shadow|outline)\s*:/, `No discrepancy frame in ${selector.trim()}`);
+  }
+  const overflowRules = rules.filter(([, selector, declarations]) => /timesheet-cell-selected/.test(selector) && /overflow\s*:\s*visible/.test(declarations));
+  assert.equal(overflowRules.length, 1, "Only the actual external dropdown may overflow a selected cell");
+  assert.match(overflowRules[0][1], /:has\(> \.timesheet-cell-dropdown\)/);
 });
