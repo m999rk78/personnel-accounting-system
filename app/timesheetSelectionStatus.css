@@ -1,0 +1,15 @@
+.timesheet-selection-status {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+  color: inherit;
+  font: inherit;
+  font-variant-numeric: tabular-nums;
+  line-height: inherit;
+  white-space: nowrap;
+}
+
+.timesheet-selection-status output { min-width: 0; overflow: hidden; color: #785314; text-overflow: ellipsis; white-space: nowrap; }
+.timesheet-selection-status strong { color: #27272a; font-weight: 750; }

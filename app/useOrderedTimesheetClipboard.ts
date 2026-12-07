@@ -39,6 +39,7 @@ export function useOrderedTimesheetClipboard(options: Options) {
     // interpreted against new dates. Pending batch saves own source coordinates.
     resetKey: JSON.stringify([options.resetKey, order]),
     getValue: (row, column) => canonical(column) === undefined ? "" : options.getValue(row, canonical(column)),
+    getNumericValue: options.getNumericValue ? (row, column) => canonical(column) === undefined ? null : options.getNumericValue!(row, canonical(column)) : undefined,
     getHeader: options.getHeader ? column => canonical(column) === undefined ? "" : options.getHeader!(canonical(column)) : undefined,
     getUndoValue: (row, column) => canonical(column) === undefined ? "" : (options.getUndoValue ?? options.getValue)(row, canonical(column)),
     getUndoNote: options.getUndoNote ? (row, column) => canonical(column) === undefined ? "" : options.getUndoNote!(row, canonical(column)) : undefined,

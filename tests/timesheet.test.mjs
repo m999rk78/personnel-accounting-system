@@ -239,6 +239,7 @@ test("a later OPR profile does not compare a saved ITR report day against missin
 test("builds the monthly timesheet from saved daily reports with document scrolling", async () => {
   const api = await readFile(new URL("../app/api/timesheet/route.ts", import.meta.url), "utf8");
   const view = await readFile(new URL("../app/TimesheetView.tsx", import.meta.url), "utf8");
+  const selectionStatus = await readFile(new URL("../app/TimesheetSelectionStatus.tsx", import.meta.url), "utf8");
   const styles = await readFile(new URL("../app/globals.css", import.meta.url), "utf8");
   const pageStyles = await readFile(new URL("../app/tablePageScroll.css", import.meta.url), "utf8");
   const clipboard = await readFile(new URL("../app/useTimesheetClipboard.ts", import.meta.url), "utf8");
@@ -305,7 +306,9 @@ test("builds the monthly timesheet from saved daily reports with document scroll
   assert.doesNotMatch(view, /syncTimesheetHeaderScroll|resetTimesheetHeaderScroll/);
   assert.match(pageStyles, /\.table-page-scroll-frame[^}]*position:sticky/);
   assert.match(pageStyles, /\[data-table-page-viewport\][^}]*overflow-y:hidden/);
-  assert.match(view, /Итого по дням/);
+  assert.match(selectionStatus, /Итого по дням/);
+  assert.match(view, /timesheet-summary-label[^>]*><TimesheetSelectionStatus summary=\{clipboardSelectionSummary\}/);
+  assert.doesNotMatch(view, /<NativeTimesheetPageScroll[^>]*footer=/);
   assert.match(view, /timesheet-fill-row[\s\S]*colSpan=\{columnResize\.columnCount\}/);
   assert.match(view, /timesheet-summary-label[\s\S]*colSpan=\{columnResize\.metadataCount\}/);
   assert.match(styles, /timesheet-grid-shell-reconciled \.timesheet-table[^{]*\{ height:100%/);

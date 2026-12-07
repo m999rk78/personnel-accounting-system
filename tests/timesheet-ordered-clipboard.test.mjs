@@ -62,6 +62,16 @@ function harness(overrides = {}) {
   return { view, engines, calls, render, options };
 }
 
+test("numeric selection callbacks retain canonical hour identities after pinning and leave legacy summaries disabled", () => {
+  const reads = [];
+  const { engines } = harness({ getNumericValue: (row, column) => { reads.push([row, column]); return column < 0 ? null : row + column; } });
+  const numeric = engines[0].options.getNumericValue;
+  assert.deepEqual([0, 1, 2, 3, 4, 5].map(column => numeric(10, column)), [null, 12, null, 10, 11, 13]);
+  assert.deepEqual(reads, [[10, -5], [10, 2], [10, -2], [10, 0], [10, 1], [10, 3]]);
+  assert.equal(numeric(10, 20), null);
+  assert.equal(harness().engines[0].options.getNumericValue, undefined);
+});
+
 test("copy uses displayed order for rectangles and disjoint cells, including pinned days and read-only columns", () => {
   const { engines } = harness();
   const { scope, api } = engines[0];

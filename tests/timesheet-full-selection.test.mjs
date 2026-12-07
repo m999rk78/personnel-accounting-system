@@ -3,6 +3,7 @@ import { readFile } from "node:fs/promises";
 import test from "node:test";
 import ts from "typescript";
 import { historyShortcut } from "../app/undoShortcut.ts";
+import { summarizeTimesheetSelection } from "../app/timesheetSelectionSummary.ts";
 
 const read = async path => ts.createSourceFile(path, await readFile(new URL(path, import.meta.url), "utf8"), ts.ScriptTarget.Latest, true);
 const hookSource = await read("../app/useTimesheetClipboard.ts");
@@ -28,10 +29,10 @@ function harness(overrides = {}) {
     onActivate: (...args) => writes.push({ activate: args }), onType: (...args) => writes.push({ type: args }), ...overrides };
   const environment = { Element: Target, createElement: (type, props) => ({ type, props }),
     useWorkspaceAccess: () => ({ edit: true, delete: true }), useTableEscapeSelection: options => { escapeOptions = options; }, useTablePageSelectAll() {}, TableContextMenu() {},
-    useUndoShortcut() {}, historyShortcut, dispatchUndoShortcut() {},
+    useUndoShortcut() {}, historyShortcut, dispatchUndoShortcut() {}, summarizeTimesheetSelection,
     useState(initial) { const id = cursor++; if (!(id in slots)) slots[id] = initial; return [slots[id], next => { slots[id] = typeof next === "function" ? next(slots[id]) : next; if (typeof slots[id] === "string") statuses.push(slots[id]); }]; },
     useRef(initial) { const id = cursor++; if (!(id in slots)) slots[id] = { current: initial }; return slots[id]; },
-    useCallback: callback => callback, useEffect() {}, useLayoutEffect: callback => layouts.push(callback), requestAnimationFrame: callback => frames.push(callback),
+    useCallback: callback => callback, useMemo: callback => callback(), useEffect() {}, useLayoutEffect: callback => layouts.push(callback), requestAnimationFrame: callback => frames.push(callback),
     cancelAnimationFrame() {}, window: { innerWidth: 1200, innerHeight: 900 },
   };
   const runClipboard = new Function(...Object.keys(environment), code)(...Object.values(environment));
@@ -52,6 +53,38 @@ function harness(overrides = {}) {
     resetScope() { layouts.at(-1)(); frames.at(-1)(); render(); },
     get api() { return api; }, async flush() { await new Promise(resolve => setImmediate(resolve)); render(); } };
 }
+
+test("selected hour summary updates for live values, toggles, Escape and a changed scope without stale frames", () => {
+  const cells = [[8, 0], [0.1, 0.2]];
+  const ui = harness({ rowCount: 2, columnCount: 2, columnIndexes: [-5, 0, 1],
+    getNumericValue: (row, column) => column < 0 ? null : cells[row][column] });
+  assert.equal(ui.api.selectionSummary, null);
+  ui.select(0, -5);
+  assert.equal(ui.api.selectionSummary, null, "Numeric row labels are not hours");
+  ui.select(0, 0);
+  assert.deepEqual(ui.api.selectionSummary, { count: 1, sum: 8 });
+  ui.select(1, 1, { shiftKey: true });
+  assert.deepEqual(ui.api.selectionSummary, { count: 4, sum: 8.3 });
+  ui.select(0, 0, { ctrlKey: true });
+  assert.deepEqual(ui.api.selectionSummary, { count: 3, sum: 0.3 });
+  cells[1][1] = 5.2;
+  ui.render();
+  assert.deepEqual(ui.api.selectionSummary, { count: 3, sum: 5.3 });
+  ui.escape();
+  assert.equal(ui.api.selectionSummary, null);
+  ui.select(0, 1);
+  assert.deepEqual(ui.api.selectionSummary, { count: 1, sum: 0 });
+  ui.options.resetKey = "another-project-or-month";
+  ui.render();
+  assert.equal(ui.api.selectionSummary, null, "The new view must not evaluate old coordinates before its layout effect");
+  ui.beginScopeReset(); ui.render();
+  assert.equal(ui.api.selectionSummary, null, "The old range stays hidden while the reset frame is pending");
+  ui.finishScopeReset();
+  assert.equal(ui.api.selectionSummary, null);
+  ui.select(0, 0);
+  assert.deepEqual(ui.api.selectionSummary, { count: 1, sum: 8 });
+  assert.deepEqual(ui.writes, [], "Selection summary never mutates data");
+});
 
 test("Ctrl+A copies every filtered row across virtualized metadata, days and totals without hidden column gaps", () => {
   const ui = harness();

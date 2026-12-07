@@ -7,6 +7,7 @@ import { useWorkspaceAccess } from "./TableAccessContext";
 import { useNativeRowMoves, useWorkspaceTableOrder } from "./TableRowMoves";
 import { useTableViewport } from "./useTableViewport";
 import { NativeTimesheetPageScroll } from "./NativeTimesheetPageScroll";
+import { TimesheetSelectionStatus } from "./TimesheetSelectionStatus";
 import { formatTimesheetHours } from "./timesheetFormatting";
 import { createPortal } from "react-dom";
 import { EquipmentDailyAgGrid, EquipmentRegistryAgGrid, ProjectEquipmentAgGrid, type GridEquipmentDraft, type GridEquipmentEntry, type GridEquipmentRegistryDraft, type GridEquipmentUnit, type GridProjectEquipmentDraft } from "./LazyDataGrids";
@@ -1140,6 +1141,7 @@ export function EquipmentAccountingView({ siteId, initialDate, initialMonth, tod
   const {
     shellRef: timesheetClipboardShellRef,
     status: timesheetClipboardStatus,
+    selectionSummary: timesheetSelectionSummary,
     cellClass: timesheetClipboardCellClass,
     headerClass: timesheetClipboardHeaderClass,
     cellHandlers: timesheetClipboardCellHandlers,
@@ -1179,6 +1181,15 @@ export function EquipmentAccountingView({ siteId, initialDate, initialMonth, tod
       const value = row.byDate.get(`${month}-${String(day).padStart(2, "0")}`);
       if (!value) return "";
       return formatEquipmentHours(value.productive, value.downtime);
+    },
+    getNumericValue: (rowIndex, columnIndex) => {
+      const row = monthRows[rowIndex];
+      if (!row || columnIndex < 0) return null;
+      if (columnIndex >= visibleMonthDays.length) return [row.productive, row.downtime, row.total][columnIndex - visibleMonthDays.length] || null;
+      const day = visibleMonthDays[columnIndex];
+      if (!day) return null;
+      const value = row.byDate.get(`${month}-${String(day).padStart(2, "0")}`);
+      return value && (value.productive || value.downtime || value.mark) ? value.productive + value.downtime : null;
     },
     getUndoValue: (rowIndex, columnIndex) => {
       const row = monthRows[rowIndex];
@@ -1856,7 +1867,7 @@ export function EquipmentAccountingView({ siteId, initialDate, initialMonth, tod
         })}<td className={`timesheet-total-column equipment-work-total ${timesheetClipboardCellClass(index, visibleMonthDays.length)}`} {...timesheetClipboardCellHandlers(index, visibleMonthDays.length)}>{row.productive ? formatTimesheetHours(row.productive) : "—"}</td>
           <td className={`timesheet-total-column equipment-idle-total has-difference ${timesheetClipboardCellClass(index, visibleMonthDays.length + 1)}`} {...timesheetClipboardCellHandlers(index, visibleMonthDays.length + 1)}>{row.downtime ? formatTimesheetHours(row.downtime) : "—"}</td>
           <td className={`timesheet-total-column equipment-all-total ${timesheetClipboardCellClass(index, visibleMonthDays.length + 2)}`} {...timesheetClipboardCellHandlers(index, visibleMonthDays.length + 2)}>{row.total ? formatTimesheetHours(row.total) : "—"}</td></>)}</tr>; }) : <tr><td colSpan={monthColumnResize.columnCount}><div className="equipment-table-empty"><strong>{monthFilters.navigationPending ? "Применяем фильтр…" : monthFilters.isActive ? "Нет техники по выбранным фильтрам" : "В этом месяце данных нет"}</strong>{!monthFilters.navigationPending && <span>{monthFilters.isActive ? "Измените или сбросьте фильтры, чтобы увидеть другие строки." : "Записи появятся после заполнения ежедневных отчётов техники."}</span>}</div></td></tr>}{monthViewport.bottom > 0 && <tr className="timesheet-virtual-spacer" aria-hidden="true"><td colSpan={monthColumnResize.columnCount} style={{ height: monthViewport.bottom }} /></tr>}{monthRows.length > 0 && <tr className="timesheet-fill-row" aria-hidden="true"><td colSpan={monthColumnResize.columnCount} /></tr>}</tbody>
-        {monthRows.length > 0 && <tfoot><tr>{monthColumnResize.footer(<><th className="timesheet-sticky timesheet-summary-label" colSpan={3}>Итого по дням</th>{visibleMonthDays.map((day) => { const date = `${month}-${String(day).padStart(2, "0")}`; const hours = monthDayTotals.get(date); return <td key={date}>{hours ? formatTimesheetHours(hours) : ""}</td>; })}<th className="timesheet-total-column equipment-work-total">{formatTimesheetHours(monthSummary.productive)}</th><th className="timesheet-total-column equipment-idle-total has-difference">{formatTimesheetHours(monthSummary.downtime)}</th><th className="timesheet-total-column equipment-all-total">{formatTimesheetHours(monthSummary.total)}</th></>)}</tr></tfoot>}
+        {monthRows.length > 0 && <tfoot><tr>{monthColumnResize.footer(<><th className="timesheet-sticky timesheet-summary-label" colSpan={3}><TimesheetSelectionStatus summary={timesheetSelectionSummary} /></th>{visibleMonthDays.map((day) => { const date = `${month}-${String(day).padStart(2, "0")}`; const hours = monthDayTotals.get(date); return <td key={date}>{hours ? formatTimesheetHours(hours) : ""}</td>; })}<th className="timesheet-total-column equipment-work-total">{formatTimesheetHours(monthSummary.productive)}</th><th className="timesheet-total-column equipment-idle-total has-difference">{formatTimesheetHours(monthSummary.downtime)}</th><th className="timesheet-total-column equipment-all-total">{formatTimesheetHours(monthSummary.total)}</th></>)}</tr></tfoot>}
       </table></div></NativeTimesheetPageScroll>
       {timesheetInfoOpen && <div className="equipment-reference-backdrop" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) setTimesheetInfoOpen(false); }}><section className="equipment-reference-dialog" role="dialog" aria-modal="true" aria-labelledby="equipment-timesheet-reference-title">
         <header><div><span>ТАБЕЛЬ ТЕХНИКИ</span><h2 id="equipment-timesheet-reference-title">Информация и справочник</h2><p>Цвета в таблице и обозначения, которые используются в табеле.</p></div><button type="button" aria-label="Закрыть справочник" onClick={() => setTimesheetInfoOpen(false)}>×</button></header>

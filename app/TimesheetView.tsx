@@ -7,6 +7,7 @@ import { createIdlePageRefresh } from "./idlePageRefresh";
 import { useWorkspaceAccess } from "./TableAccessContext";
 import { useNativeRowMoves, useWorkspaceTableOrder } from "./TableRowMoves";
 import { useTableViewport } from "./useTableViewport";
+import { TimesheetSelectionStatus } from "./TimesheetSelectionStatus";
 import { createPortal } from "react-dom";
 import { openExcelExportPreview } from "./excelExportPreviewStore";
 import { ExcelActionsMenu } from "./ExcelActionsMenu";
@@ -634,6 +635,7 @@ export function TimesheetView({ siteId, initialMonth, today, focusedEmployeeId, 
   const {
     shellRef: clipboardShellRef,
     status: clipboardStatus,
+    selectionSummary: clipboardSelectionSummary,
     cellClass: clipboardCellClass,
     headerClass: clipboardHeaderClass,
     cellHandlers: clipboardCellHandlers,
@@ -679,6 +681,22 @@ export function TimesheetView({ siteId, initialMonth, today, focusedEmployeeId, 
       if (!day) return "";
       const workDate = dateForDay(month, day);
       return markValue(marksByCell.get(cellKey(employee.id, workDate)), entriesByCell.get(cellKey(employee.id, workDate)));
+    },
+    getNumericValue: (rowIndex, columnIndex) => {
+      const employee = visibleEmployees[rowIndex];
+      if (!employee || columnIndex < 0) return null;
+      if (columnIndex >= visibleDays.length) {
+        const totals = reconciliationRows.get(employee.id);
+        return totals ? [totals.timesheet, totals.reports, totals.difference][columnIndex - visibleDays.length] || null : null;
+      }
+      const day = visibleDays[columnIndex];
+      if (!day) return null;
+      const key = cellKey(employee.id, dateForDay(month, day));
+      const mark = marksByCell.get(key);
+      if (mark?.code) return null;
+      if (mark?.hours !== null && mark?.hours !== undefined) return Number(mark.hours);
+      const entry = entriesByCell.get(key);
+      return entry?.hours ? Number(entry.hours) : null;
     },
     getUndoValue: (rowIndex, columnIndex) => {
       const employee = visibleEmployees[rowIndex];
@@ -1354,7 +1372,7 @@ export function TimesheetView({ siteId, initialMonth, today, focusedEmployeeId, 
         </tbody>
         <tfoot>
           <tr>{columnResize.footer(<>
-            <th className="timesheet-sticky timesheet-summary-label" colSpan={columnResize.metadataCount}>Итого по дням</th>
+            <th className="timesheet-sticky timesheet-summary-label" colSpan={columnResize.metadataCount}><TimesheetSelectionStatus summary={clipboardSelectionSummary} /></th>
             {visibleDays.map((day) => {
               const workDate = dateForDay(month, day);
               const totals = dayTotals.get(workDate);

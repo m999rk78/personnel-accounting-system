@@ -1,6 +1,6 @@
 "use client";
 
-import { createElement, useCallback, useEffect, useLayoutEffect, useRef, useState, type ClipboardEvent, type KeyboardEvent, type MouseEvent, type RefObject } from "react";
+import { createElement, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ClipboardEvent, type KeyboardEvent, type MouseEvent, type RefObject } from "react";
 import { TableContextMenu, type TableContextMenuAction } from "./TableContextMenu";
 import { useWorkspaceAccess } from "./TableAccessContext";
 import { useTableEscapeSelection } from "./useTableEscapeSelection";
@@ -9,6 +9,7 @@ import { tableColumnSelectionIntent, tableRowSelectionIntent } from "./tableRowS
 import { useTablePageSelectAll } from "./useTablePageSelectAll";
 import { dispatchUndoShortcut, useUndoShortcut } from "./useUndoShortcut";
 import { historyShortcut } from "./undoShortcut";
+import { summarizeTimesheetSelection } from "./timesheetSelectionSummary";
 import "./timesheetSelection.css";
 
 export type TimesheetClipboardChange = {
@@ -125,6 +126,8 @@ type TimesheetClipboardOptions = {
   columnIndexes?: readonly number[];
   resetKey: string;
   getValue: (rowIndex: number, columnIndex: number) => string;
+  /** Hour values only; metadata, codes and empty cells return null. */
+  getNumericValue?: (rowIndex: number, columnIndex: number) => number | null;
   getHeader?: (columnIndex: number) => string;
   canPaste: (rowIndex: number, columnIndex: number) => boolean;
   onPaste: (changes: TimesheetClipboardChange[], context?: TimesheetClipboardSaveContext) => Promise<number | TimesheetClipboardSaveResult>;
@@ -193,11 +196,12 @@ function removeSelectionCell(selection: ClipboardSelection, point: ClipboardPoin
   return active ? visibleRanges.length ? { ...active, additionalRanges: visibleRanges } : active : null;
 }
 
-export function useTimesheetClipboard({ hasSelectedRows = false, onClearRowSelection, escapeBlocked = false, getContextActions, shellRef: suppliedShellRef, ensureRowVisible, rowCount, columnCount, columnIndexes, resetKey, getValue, getHeader, canPaste, onPaste, getUndoValue = getValue, getUndoNote, canDelete, onDelete, onActivate, onType }: TimesheetClipboardOptions) {
+export function useTimesheetClipboard({ hasSelectedRows = false, onClearRowSelection, escapeBlocked = false, getContextActions, shellRef: suppliedShellRef, ensureRowVisible, rowCount, columnCount, columnIndexes, resetKey, getValue, getNumericValue, getHeader, canPaste, onPaste, getUndoValue = getValue, getUndoNote, canDelete, onDelete, onActivate, onType }: TimesheetClipboardOptions) {
   const access = useWorkspaceAccess();
   const defaultShellRef = useRef<HTMLDivElement>(null);
   const shellRef = suppliedShellRef ?? defaultShellRef;
   const [selection, setSelection] = useState<ClipboardSelection | null>(null);
+  const [selectionResetKey, setSelectionResetKey] = useState(resetKey);
   const [status, setStatus] = useState("");
   const [contextMenu, setContextMenu] = useState<{ x: number; y: number; rowIndex: number; columnIndex: number; error: string } | null>(null);
   const selectionRef = useRef(selection);
@@ -249,9 +253,10 @@ export function useTimesheetClipboard({ hasSelectedRows = false, onClearRowSelec
     dragging.current = false;
     selectionRef.current = null;
     setSelection(null);
+    setSelectionResetKey(resetKey);
     setStatus("");
     setContextMenu(null);
-  }, []);
+  }, [resetKey]);
 
   useTableEscapeSelection({
     hasSelection: () => Boolean(selectionRef.current || hasSelectedRows),
@@ -734,9 +739,14 @@ export function useTimesheetClipboard({ hasSelectedRows = false, onClearRowSelec
     return !bounds || columnIndex >= bounds.columnStart && columnIndex <= bounds.columnEnd ? "timesheet-column-header-selected" : "";
   }, [selection]);
 
+  const selectionSummary = useMemo(() => selectionResetKey === resetKey && getNumericValue
+    ? summarizeTimesheetSelection(selection, rowCount, selectionColumns, getNumericValue) : null,
+  [selectionResetKey, resetKey, getNumericValue, selection, rowCount, selectionColumns]);
+
   return {
     shellRef,
     status,
+    selectionSummary,
     activeCell: selection?.end ? { rowIndex: selection.columnModeRow ?? selection.end.rowIndex, columnIndex: selection.rowModeColumn ?? selection.end.columnIndex } : null,
     headersSelected: Boolean(selection?.includeHeaders && getHeader && selection.columnModeRow === undefined),
     focusCell: (rowIndex: number, columnIndex: number) => focusSelection({ rowIndex, columnIndex }, false),

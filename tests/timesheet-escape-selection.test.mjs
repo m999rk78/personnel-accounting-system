@@ -32,6 +32,7 @@ function harness({ cells = true, rows = true, blocked = false, menu = null, moun
     selectionRef: { current: cells ? { start: { rowIndex: 1, columnIndex: 2 }, end: { rowIndex: 4, columnIndex: 5 } } : null },
     dragging: { current: true },
     setSelection: selection => { updates.selection = selection; },
+    setSelectionResetKey() {}, resetKey: "test:scope",
     setStatus: status => { updates.status = status; },
     setContextMenu: contextMenu => { updates.menu = contextMenu; },
     hasSelectedRows: rows,
